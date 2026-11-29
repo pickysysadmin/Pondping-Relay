@@ -43,8 +43,9 @@ jobs:
       - run: npm run db:migrate
       - run: npm run deploy
       - name: Health check
-        # Resolved over DoH, so a "no such host" the runner's resolver cached before the
-        # domain existed can't fail the check (it did on the first deploy).
+        # Resolved over DoH: the runner sits behind split DNS for pickysysadmin.ca, so its
+        # own resolver only knows hostnames that were also added locally. The check should
+        # test what the public sees.
         run: >-
           curl -fsS --doh-url https://cloudflare-dns.com/dns-query
           --retry 5 --retry-delay 5 --retry-all-errors

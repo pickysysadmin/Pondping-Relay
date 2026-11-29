@@ -62,6 +62,13 @@ domain with an authorization error, add that permission to the token.
 
 4. `curl https://pondping-relay.pickysysadmin.ca/health` → `{"status":"ok","api":"v1"}`.
 
+**Split DNS.** `pickysysadmin.ca` uses split DNS, so a new hostname (this one, the
+preview's, any future one) resolves on the internet straight away but not from the Mac,
+the Forgejo runner or anything else in the homelab until it's added to the local DNS. A
+homelab ntfy server pointed at the relay needs that entry too. Until then, test with
+`curl --doh-url https://cloudflare-dns.com/dns-query …`. The deploy's health check
+already resolves that way.
+
 ## Rolling back a deploy
 
 Preferred: `git revert <bad commit>` and push. CI tests and deploys the revert like any

@@ -199,9 +199,11 @@ the **Decisions** section of eric/Pondping#20. Anything here that departs from i
   return, every migration must work with the Worker version still live (RUNBOOK.md).
 - **The deploy ends with `GET /health` on the production hostname**, so a deploy that
   succeeded but doesn't serve shows up as a failed run. It resolves the name over DoH
-  (`curl --doh-url`): on the first deploy the runner's resolver still had a cached
-  "no such host" from before the domain existed, and the check failed although the
-  Worker was serving.
+  (`curl --doh-url`), because `pickysysadmin.ca` uses split DNS: the runner, like
+  everything in the homelab, only resolves hostnames that also have a local DNS entry.
+  On the first deploy it had none, and the check failed although the Worker was serving.
+  The check should test what the public sees. (The commit that added DoH blamed a cached
+  NXDOMAIN; split DNS was the real cause.)
 - **`WRANGLER_SEND_METRICS=false`** in CI, so wrangler doesn't send usage telemetry from
   the runner.
 - **Token scope:** the "Edit Cloudflare Workers" template limited to one account and the
