@@ -1,0 +1,26 @@
+{
+  "name": "pondping-relay",
+  "version": "0.1.0",
+  "private": true,
+  "description": "Content-blind APNs push relay for Pondping, used as a self-hosted ntfy server's upstream-base-url.",
+  "license": "UNLICENSED",
+  "type": "module",
+  "engines": {
+    "node": ">=22"
+  },
+  "scripts": {
+    "dev": "wrangler dev",
+    "test": "vitest run",
+    "typecheck": "tsc --noEmit",
+    "types": "wrangler types",
+    "deploy": "wrangler deploy",
+    "db:migrate": "wrangler d1 migrations apply pondping-relay --remote",
+    "db:migrate:local": "wrangler d1 migrations apply pondping-relay --local"
+  },
+  "devDependencies": {
+    "@cloudflare/vitest-plugin": "^1.10.0",
+    "typescript": "^7.0.2",
+    "vitest": "^5.1.2",
+    "wrangler": "^4.169.0"
+  }
+}

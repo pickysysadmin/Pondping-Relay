@@ -1,0 +1,80 @@
+# Pondping Relay — privacy
+
+The relay is **content-blind**: it never receives a message's title, body, attachments or
+topic name. The app fetches those straight from the ntfy server. This document lists
+everything the relay does see, and it's binding: code that stores or logs more is a bug
+(CLAUDE.md, principle 1).
+
+## What the relay receives
+
+| Data | From | Used for |
+|---|---|---|
+| Topic hash: SHA-256 of `<base-url>/<topic>` | ntfy (path), app (registration) | Matching messages to devices |
+| ntfy message ID (`X-Poll-ID`) | ntfy | Passed through in the APNs payload so the app can fetch the message |
+| APNs device token, platform (`ios`/`macos`), APNs environment | App | Sending the push |
+| Request time | Both | Expiry (`updated_at`) |
+| Source IP address | Both (implicitly) | Rate limiting only, in memory |
+| `User-Agent`, `Authorization: Bearer` from ntfy | ntfy | Ignored |
+
+## What is stored
+
+One D1 table, `registrations`, with these columns and no others:
+
+| Column | Content |
+|---|---|
+| `token` | APNs device token |
+| `platform` | `ios` or `macos` |
+| `env` | `sandbox` or `production` |
+| `hash` | Topic hash |
+| `updated_at` | When the device last registered (Unix time) |
+
+**Not stored:** message IDs, message content, topic names, server URLs, IP addresses,
+user agents, push history or delivery counts.
+
+## Retention
+
+- A registration that hasn't been refreshed in **60 days** is deleted by a daily
+  scheduled job (#2). The app re-registers on every launch.
+- `DELETE /v1/registrations` deletes a device's rows immediately, and so does a `PUT`
+  that leaves a hash out.
+- When APNs reports a token as invalid (`410 Unregistered`, `BadDeviceToken`,
+  `DeviceTokenNotForTopic`), its rows are deleted (#3).
+- D1 Time Travel keeps a point-in-time history of the database for 7 days on the free
+  plan (30 on paid), so deleted rows can be restored from it until then.
+
+## Logging
+
+- The relay's own logs contain **counts and status codes only**: never a hash, token,
+  message ID or IP address (#4).
+- **Workers Logs is turned off** (`observability.enabled: false` in `wrangler.jsonc`),
+  because its invocation logs would store each request's path, and the path is the
+  topic hash.
+- `wrangler tail` streams live requests, including paths, to whoever runs it. Nothing is
+  kept. Use it only for debugging.
+
+## What third parties can see
+
+**Cloudflare** hosts the relay and terminates TLS, so it can see everything in the first
+table: source IPs, paths (hashes), headers and timing, including for requests the relay
+rejects. It also keeps its own aggregate analytics (request counts, status codes,
+countries) in the dashboard. That's covered by Cloudflare's privacy policy, not ours, and
+it's the reason the relay is designed so that what it sees is meaningless without the
+ntfy server.
+
+**Apple (APNs)** sees each device token, the payload (`hash`, `poll_id`, the placeholder
+alert) and when it's sent, from Cloudflare's IP addresses.
+
+**The ntfy server** sees none of this. The app fetches from it directly, as it would
+without the relay.
+
+## Limits of the protection
+
+- **Guessable topic URLs.** The hash isn't secret if the topic is guessable: anyone can
+  hash `https://ntfy.example.com/alerts` and compare. With the hash, an observer
+  (Cloudflare, Apple, or anyone who obtained a database copy) can tell that the topic gets
+  messages and when, and how many devices follow it. They still can't read messages. Use
+  long random topic names.
+- **Timing.** The relay, Cloudflare and Apple learn when messages are sent on a topic.
+- **Spam.** Someone who knows a hash can POST to it and trigger "New message" pushes
+  (rate limited). The app fetches the ID from the real server, finds nothing, and keeps
+  the generic text.

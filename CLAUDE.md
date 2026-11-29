@@ -1,0 +1,108 @@
+# Pondping Relay
+
+The push relay for [Pondping](https://git.pickysysadmin.ca/eric/Pondping), an ntfy client
+for iPhone, iPad and Mac. It's a Cloudflare Worker with D1. A self-hosted ntfy server uses
+it as its `upstream-base-url`: ntfy sends an empty poll request for a topic hash, and the
+relay sends an APNs alert to the devices registered for that hash, which then fetch the
+message from the ntfy server themselves.
+
+## Principles
+
+1. **Privacy first: the relay is content-blind.** It never receives message content. It
+   sees only the topic hash, the message (poll) ID, timing and the device token. Never log
+   or store anything beyond what `docs/API.md` and `docs/PRIVACY.md` describe, and never
+   log IP addresses. If a change would make the relay store or see anything new, stop and
+   ask.
+2. **Portable: Cloudflare is the host, not a dependency.** The relay must stay movable to
+   a self-hosted runtime (Node or Bun, with SQLite) in case Cloudflare's costs or terms
+   stop working.
+   - Keep the core logic (routing, validation, hash→token lookup, APNs payload and JWT)
+     in plain TypeScript that uses only web-standard APIs. Reach Cloudflare-specific
+     services only through small interfaces: **storage** (D1), **rate limiter** (Workers
+     Rate Limiting) and **APNs sender**. Each has a Cloudflare implementation and a test
+     stub. A self-hosted build would add one more implementation, not a rewrite.
+   - Keep the schema plain SQLite in `migrations/`, so `wrangler d1 export` loads straight
+     into SQLite.
+   - Self-hosted **workerd won't work**: it has the same APNs HTTP/2 problem as
+     `wrangler dev` (workerd issue 4841). That's why the interfaces matter.
+   - **The public hostname is part of the contract.** Every ntfy admin hard-codes it in
+     `upstream-base-url`, so the relay is served on a domain Eric controls (planned:
+     `pondping-relay.pickysysadmin.ca`) and never on `*.workers.dev`. A move off
+     Cloudflare is then a DNS change.
+   - If a change would tie the core to Cloudflare (for example Durable Objects, KV or
+     Queues used outside an interface), stop and ask.
+
+## Test and deploy
+
+- `npm test` runs Vitest in workerd via `@cloudflare/vitest-plugin`, and
+  `npm run typecheck` runs `tsc --noEmit`. Both must be green before a commit.
+- `npm run dev` serves locally on :8787. It can't reach APNs (workerd 4841), so APNs is
+  tested from a deployed preview (#3).
+- `npm run types` regenerates `worker-configuration.d.ts` after a binding change. Commit
+  the result.
+- Deploys go through Forgejo Actions from #5 on (`npm run db:migrate`, then
+  `npm run deploy`). Setup for newcomers is in `README.md`, and decisions are in
+  `docs/decisions.md`.
+
+## How the work is tracked (two repos)
+
+The overall plan lives in the **app repo**, but the relay's work lives **here**:
+
+- **Roadmap / tracking issue:** eric/Pondping#20
+  (https://git.pickysysadmin.ca/eric/Pondping/issues/20). It lists every issue for both
+  repos in order, and its **Decisions** section (especially "Push architecture" and
+  "Relay deployment") is binding for every session here. Deviate only with a recorded
+  reason in `docs/`.
+- **Relay issues (milestone R1 Relay v1):** this repo's #1–#5, worked in order. #6 is
+  post-v1 (R2). In #20 they appear as `eric/Pondping-Relay#N`.
+- The app's eric/Pondping#12 implements against this repo's `docs/API.md`, so the API
+  contract is shared: a change to it must be reflected in the affected app issue
+  (#12 or #13) too, because that session reads its own issue, not this repo.
+- The app repo is checked out at `~/Documents/Gitrepos/Pondping`. Its `CLAUDE.md` and
+  `docs/notes/` are useful background, but don't change it from a relay session except
+  to tick #20 or to add a finding to a later app issue.
+
+## Issues and `tea`
+
+Issues are on Forgejo at `git.pickysysadmin.ca`, which is also the git remote. It isn't
+GitHub, so `gh` doesn't work. Use the `tea` CLI, which is logged in and picks the repo up
+from the remote:
+
+- In this repo, `tea issues <n>` and `tea issues list --state all` act on
+  **Pondping-Relay**. For the app repo add `-r eric/Pondping`, e.g.
+  `tea issues 20 -r eric/Pondping`.
+- `tea issues close <n>` closes an issue. Run `tea` writes in a call of their own, not
+  chained with `git`, so the permission rule matches.
+- `tea issues create -t ... --description-file body.md` creates one. There's no `--body`
+  flag: it fails but exits 0, so check the output.
+- `tea issues <n>` renders markdown and drops images. For the raw body use the API with
+  the read-only token (never echo it):
+  `curl -s -H "Authorization: token $FORGEJO_RO_CLAUDE_TOKEN" https://git.pickysysadmin.ca/api/v1/repos/eric/Pondping/issues/20`
+- **Ticking a box in #20:** fetch the raw body as above (`.body`), change
+  `- [ ] eric/Pondping-Relay#<n>` to `- [x] eric/Pondping-Relay#<n>` and nothing else,
+  write it to a scratch file, then
+  `tea issues edit 20 -r eric/Pondping --description-file <file>`. Re-read #20 afterwards
+  to confirm only that line changed.
+
+## Session workflow
+
+Work **one issue per session**.
+
+1. Read this file, `docs/`, the issue (`tea issues <n>`), and the **Decisions** in
+   eric/Pondping#20.
+2. Check that the issue's **Depends on** issues are closed. If one isn't, stop and say so.
+3. Do the work in the issue's **Scope**, and meet its **Acceptance criteria**.
+4. At the end, `npm test` (Vitest, workers pool) and `npx tsc --noEmit` must be green.
+5. Record decisions in `docs/`. A finding that changes future work also goes into the
+   affected later issue (in this repo, or in the app repo for #12/#13).
+6. Commit with a message that references the issue, for example
+   `Scaffold the relay and API contract (#1)`, then push to `origin main`. Keep one
+   commit per issue, so a bad one can be reverted on its own.
+7. Close the issue with `tea issues close <n>` and tick it in eric/Pondping#20.
+
+## Machine
+
+It's a fanless MacBook Air. Don't run test suites in parallel or back to back in watch
+mode; run `npm test` once and read the summary.
+
+<!-- #1 extends this file with the stack, layout, testing and deploy details. -->
