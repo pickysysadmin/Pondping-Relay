@@ -2,7 +2,7 @@
 // trigger. Plain TypeScript; storage and rate limiting come in through the context.
 
 import type { RelayContext, RequestContext } from "./context.ts";
-import { error } from "./http.ts";
+import { error, readJsonObject } from "./http.ts";
 import {
   MAX_HASHES,
   MAX_REGISTRATION_BODY_BYTES,
@@ -81,22 +81,8 @@ async function guardedBody(
       }),
     );
   }
-  const text = await readCapped(request, MAX_REGISTRATION_BODY_BYTES);
-  if (text === TOO_LARGE) {
-    return new Rejected(
-      error(413, "payload_too_large", `Body over ${MAX_REGISTRATION_BODY_BYTES} bytes.`),
-    );
-  }
-  let body: unknown;
-  try {
-    body = text === null ? undefined : JSON.parse(text);
-  } catch {
-    body = undefined;
-  }
-  if (typeof body !== "object" || body === null || Array.isArray(body)) {
-    return new Rejected(error(400, "invalid_json", "The body must be a JSON object."));
-  }
-  return body as Record<string, unknown>;
+  const body = await readJsonObject(request, MAX_REGISTRATION_BODY_BYTES);
+  return body instanceof Response ? new Rejected(body) : body;
 }
 
 function parseToken(value: unknown): string | Rejected {
@@ -104,41 +90,4 @@ function parseToken(value: unknown): string | Rejected {
     return new Rejected(error(400, "invalid_token", "token must be 64-200 hex characters."));
   }
   return value.toLowerCase();
-}
-
-const TOO_LARGE = Symbol("too large");
-
-/**
- * Reads the body as UTF-8, giving up once it passes `max` bytes so an oversized body is
- * never buffered whole. Returns null if the body isn't valid UTF-8.
- */
-async function readCapped(request: Request, max: number): Promise<string | null | typeof TOO_LARGE> {
-  const declared = request.headers.get("content-length");
-  if (declared !== null && Number(declared) > max) return TOO_LARGE;
-  if (request.body === null) return "";
-
-  const reader = request.body.getReader();
-  const chunks: Uint8Array[] = [];
-  let total = 0;
-  for (;;) {
-    const { done, value } = await reader.read();
-    if (done) break;
-    total += value.byteLength;
-    if (total > max) {
-      await reader.cancel();
-      return TOO_LARGE;
-    }
-    chunks.push(value);
-  }
-  const bytes = new Uint8Array(total);
-  let offset = 0;
-  for (const chunk of chunks) {
-    bytes.set(chunk, offset);
-    offset += chunk.byteLength;
-  }
-  try {
-    return new TextDecoder("utf-8", { fatal: true, ignoreBOM: false }).decode(bytes);
-  } catch {
-    return null;
-  }
 }

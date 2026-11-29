@@ -1,7 +1,15 @@
 // Test stubs for the ports in src/core/ports.ts (CLAUDE.md, "Portable").
 
 import type { RequestContext } from "../src/core/context.ts";
-import type { Device, RateLimiter, RateLimitScope, Storage } from "../src/core/ports.ts";
+import type { ApnsPayload } from "../src/core/payload.ts";
+import type {
+  ApnsResult,
+  ApnsSender,
+  Device,
+  RateLimiter,
+  RateLimitScope,
+  Storage,
+} from "../src/core/ports.ts";
 
 interface Row extends Device {
   hash: string;
@@ -48,13 +56,26 @@ export class StubRateLimiter implements RateLimiter {
   }
 }
 
+/** Answers every send with `result`; records every call. */
+export class StubApnsSender implements ApnsSender {
+  result: ApnsResult = { kind: "sent" };
+  sent: [Device, ApnsPayload][] = [];
+
+  async send(device: Device, payload: ApnsPayload) {
+    this.sent.push([device, payload]);
+    return this.result;
+  }
+}
+
 export function stubContext(now = 1_800_000_000): RequestContext & {
   storage: MemoryStorage;
   rateLimiter: StubRateLimiter;
+  apns: StubApnsSender;
 } {
   return {
     storage: new MemoryStorage(),
     rateLimiter: new StubRateLimiter(),
+    apns: new StubApnsSender(),
     now: () => now,
     clientIp: "192.0.2.1",
   };

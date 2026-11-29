@@ -117,6 +117,25 @@ with `platform` and `env` replaced too. The replace is atomic. Every registered 
 Removes every registration for the token. Idempotent: an unknown token is also `204`.
 Errors are `400 invalid_json`, `400 invalid_token`, `413` and `429`, as for `PUT`.
 
+### `POST /v1/test-push` — preview Worker only (not part of the app contract)
+
+Sends one real APNs alert, to check the APNs path from a deployed Worker (#3). It exists
+only where the `TEST_PUSH_SECRET` secret is set, which is the preview Worker; everywhere
+else it's `404` for every method.
+
+```http
+POST /v1/test-push
+Authorization: Bearer <TEST_PUSH_SECRET>
+
+{ "token": "<hex>", "env": "sandbox", "hash": "<optional 64 hex>", "poll_id": "<optional 12 chars>" }
+```
+
+`hash` and `poll_id` default to placeholders the app won't match, so it shows the generic
+text. The answer is `200` with `{"result": …}`: `{"kind":"sent"}`, `{"kind":"invalid-token"}`
+(the token's registrations are deleted, as for a real push), or
+`{"kind":"failed","status":…,"reason":"<APNs reason>"}`. Errors: `401 unauthorized`,
+`503 apns_unavailable` (no APNs key), and the `400`s of `PUT /v1/registrations`.
+
 ### `GET /health`
 
 `200` with `{"status":"ok","api":"v1"}`. `HEAD` is also accepted. It doesn't touch D1
@@ -139,7 +158,8 @@ For every device registered for the hash, the relay sends:
 ```
 
 APNs request headers: `apns-push-type: alert`, `apns-topic: ca.pickysysadmin.Pondping`,
-`apns-priority: 10`, and an `apns-expiration` that #3 picks. Sandbox tokens go to
+`apns-priority: 10`, and `apns-expiration` 12 hours ahead (ntfy's default
+`cache-duration`; after that the poll fetch would usually find nothing). Sandbox tokens go to
 `api.sandbox.push.apple.com`, production tokens to `api.push.apple.com`.
 
 The app's Notification Service Extension (#12) matches `hash` to a subscription, fetches
@@ -193,6 +213,8 @@ Clients branch on `error`, never on `message`.
 | `invalid_poll_id` | 400 | `X-Poll-ID` is missing or isn't 12 `[A-Za-z0-9]` characters. |
 | `payload_too_large` | 413 | The body is over the size limit. |
 | `rate_limited` | 429 | Over a rate limit. `Retry-After` is in seconds. |
+| `unauthorized` | 401 | `POST /v1/test-push` only: missing or wrong bearer secret. |
+| `apns_unavailable` | 503 | `POST /v1/test-push` only: the APNs key isn't configured. |
 | `not_implemented` | 501 | Only during development: the route exists but its issue isn't done yet. |
 
 The app should retry `429` and `5xx` with backoff and treat other `4xx` as a bug.

@@ -71,13 +71,46 @@ curl -i http://localhost:8787/health
 APNs needs HTTP/2, which `wrangler dev` (workerd) can't send
 ([workerd#4841](https://github.com/cloudflare/workerd/issues/4841)). Deployed Workers can.
 That's why APNs sending sits behind an interface that tests replace with a stub. Real
-pushes are tested against the APNs sandbox from a deployed preview (#3).
+pushes are tested from the preview Worker below.
+
+### The preview Worker and test pushes
+
+`pondping-relay-preview` (`env.preview` in `wrangler.jsonc`) is a second Worker on
+`https://pondping-relay-preview.pickysysadmin.ca`, with its own D1 and no cron. It's the
+only Worker with `TEST_PUSH_SECRET`, which turns on `POST /v1/test-push` (docs/API.md).
+
+One-time setup, after creating the APNs key in the Developer portal (Keys → APNs,
+"Sandbox & Production"; put its key ID in `APNS_KEY_ID` in both places in
+`wrangler.jsonc`):
+
+```sh
+npx wrangler d1 create pondping-relay-preview   # paste the id into env.preview
+npx wrangler d1 migrations apply pondping-relay-preview --env preview --remote
+npx wrangler deploy --env preview
+npx wrangler secret put APNS_KEY --env preview < ~/Downloads/AuthKey_<KEYID>.p8
+openssl rand -hex 32 | tee /dev/stderr | npx wrangler secret put TEST_PUSH_SECRET --env preview
+```
+
+`wrangler secret put` takes the secret's *name*; the value comes from stdin. Production
+gets `APNS_KEY` the same way without `--env preview`, and never gets `TEST_PUSH_SECRET`.
+Keep the `.p8` out of the repo (`.gitignore` covers `*.p8`).
+
+Send a push to a development build's token:
+
+```sh
+curl -s https://pondping-relay-preview.pickysysadmin.ca/v1/test-push \
+  -H "Authorization: Bearer $TEST_PUSH_SECRET" \
+  -d '{"token":"<device token hex>","env":"sandbox"}'
+```
+
+`{"result":{"kind":"sent"}}` means APNs accepted it. A debug build from Xcode has a
+`sandbox` token; TestFlight and App Store builds have `production` tokens.
 
 ### Layout
 
 ```
 src/index.ts         Cloudflare entry point: adapts the runtime to the core
-src/core/            Plain TypeScript: router, validation, APNs payload, ports
+src/core/            Plain TypeScript: router, validation, APNs payload, JWT and sender, ports
 src/cloudflare/      Cloudflare implementations of the ports (from #2)
 migrations/          Plain-SQLite D1 migrations (from #2)
 test/                Vitest tests, run in workerd

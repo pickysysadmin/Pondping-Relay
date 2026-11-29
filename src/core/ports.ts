@@ -3,8 +3,8 @@
 // Core code depends only on these interfaces and web-standard APIs. Each port has a
 // Cloudflare implementation (src/cloudflare/) and a test stub (test/); a self-hosted
 // Node or Bun build adds one more implementation. The ports are declared here in #1
-// and implemented by the issues that need them: Storage in #2, ApnsSender in #3,
-// RateLimiter in #2/#4.
+// and implemented by the issues that need them: Storage in #2, ApnsSender in #3
+// (src/core/apns.ts, with the host's fetch), RateLimiter in #2/#4.
 
 import type { ApnsPayload } from "./payload.ts";
 
@@ -43,8 +43,11 @@ export type ApnsResult =
   | { kind: "sent" }
   /** 410 Unregistered, 400 BadDeviceToken or DeviceTokenNotForTopic: drop the token. */
   | { kind: "invalid-token" }
-  /** Still failed after the retry policy in #3 (429 or 5xx). */
-  | { kind: "failed"; status: number };
+  /**
+   * Anything else, after at most one retry on 429/5xx. `status` is 0 for a network
+   * error; `reason` is APNs' error reason, if it sent one.
+   */
+  | { kind: "failed"; status: number; reason?: string | undefined };
 
 /** Sends one alert to APNs (fetch over HTTP/2 on Cloudflare). */
 export interface ApnsSender {

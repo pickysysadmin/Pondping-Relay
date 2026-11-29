@@ -17,7 +17,16 @@
 	},
 	// Daily expiry of registrations not refreshed for 60 days (#2, docs/PRIVACY.md). UTC.
 	"triggers": {
-		"crons": ["17 4 * * *"]
+		"crons": [
+			"17 4 * * *"
+		]
+	},
+	// APNs identifiers (#3). Not secret. The .p8 key itself is the APNS_KEY secret
+	// (`wrangler secret put`), never in the repo. The key is "Sandbox & Production".
+	"vars": {
+		"APNS_KEY_ID": "ZM8S2QHMC8",
+		"APNS_TEAM_ID": "8WB2PKB5YF",
+		"APNS_TOPIC": "ca.pickysysadmin.Pondping"
 	},
 	"d1_databases": [
 		{
@@ -60,5 +69,62 @@
 				"period": 60
 			}
 		}
-	]
+	],
+	// The preview Worker, "pondping-relay-preview", for testing real APNs pushes from a
+	// deployed Worker (#3), since `wrangler dev` can't reach APNs (workerd 4841). Deploy
+	// with `npx wrangler deploy --env preview`. Bindings and vars aren't inherited from
+	// the top level, so they're repeated here, with its own database and limiter
+	// namespaces. No cron. Only this Worker gets the TEST_PUSH_SECRET secret.
+	"env": {
+		"preview": {
+			"workers_dev": false,
+			"preview_urls": false,
+			"routes": [
+				{
+					"pattern": "pondping-relay-preview.pickysysadmin.ca",
+					"custom_domain": true
+				}
+			],
+			"vars": {
+				"APNS_KEY_ID": "ZM8S2QHMC8",
+				"APNS_TEAM_ID": "8WB2PKB5YF",
+				"APNS_TOPIC": "ca.pickysysadmin.Pondping"
+			},
+			"d1_databases": [
+				{
+					"binding": "DB",
+					"database_name": "pondping-relay-preview",
+					// From `wrangler d1 create pondping-relay-preview`.
+					"database_id": "4536a49a-8019-4027-91b8-ff4b610c4f9b",
+					"migrations_dir": "migrations"
+				}
+			],
+			"ratelimits": [
+				{
+					"name": "POLL_HASH_LIMITER",
+					"namespace_id": "2001",
+					"simple": {
+						"limit": 60,
+						"period": 60
+					}
+				},
+				{
+					"name": "POLL_IP_LIMITER",
+					"namespace_id": "2002",
+					"simple": {
+						"limit": 600,
+						"period": 60
+					}
+				},
+				{
+					"name": "REGISTRATION_IP_LIMITER",
+					"namespace_id": "2003",
+					"simple": {
+						"limit": 10,
+						"period": 60
+					}
+				}
+			]
+		}
+	}
 }

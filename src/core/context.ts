@@ -1,11 +1,13 @@
 // What a handler gets besides the request. The host entry point (src/index.ts on
 // Cloudflare) builds it from its own runtime, so the core never touches host APIs.
 
-import type { RateLimiter, Storage } from "./ports.ts";
+import type { ApnsSender, RateLimiter, Storage } from "./ports.ts";
 
 export interface RelayContext {
   storage: Storage;
   rateLimiter: RateLimiter;
+  /** Absent when the APNs key isn't configured (tests, `wrangler dev`). */
+  apns?: ApnsSender | undefined;
   /** Current time in Unix seconds. */
   now(): number;
 }
@@ -13,4 +15,9 @@ export interface RelayContext {
 export interface RequestContext extends RelayContext {
   /** The caller's IP. Used only as a rate-limit key, never stored or logged. */
   clientIp: string;
+  /**
+   * Bearer secret for POST /v1/test-push. Set only on the preview Worker; when absent the
+   * route answers 404, as if it didn't exist.
+   */
+  testPushSecret?: string | undefined;
 }

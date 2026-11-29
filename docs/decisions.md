@@ -81,3 +81,42 @@ the **Decisions** section of eric/Pondping#20. Anything here that departs from i
   level tests use real D1 and the real local rate limiter, giving each request its own
   `CF-Connecting-IP`. Validation tests call the core router with the stubs in
   `test/stubs.ts`.
+
+## #3 APNs sender (2026-11-28)
+
+- **The sender is core code with the transport passed in.** `FetchApnsSender`
+  (`src/core/apns.ts`) builds the request and reads the answer using only web-standard
+  APIs. The host supplies a `fetch` that speaks HTTP/2: Workers' global `fetch` in
+  production, and undici with `allowH2` in a Node build. `src/cloudflare/apns-sender.ts`
+  only reads the vars and secrets and keeps the sender in module scope, so the JWT
+  cache lives as long as the isolate. Nothing from `@fivesheepco/cloudflare-apns2` is
+  used. Without the dependency it's about 150 lines.
+- **No DER conversion.** WebCrypto's ECDSA `sign` already returns the raw 64-byte
+  `r||s` that ES256 wants. A test checks the length and verifies the signature.
+- **The JWT is re-signed after 50 minutes**, and also once on `403
+  ExpiredProviderToken` (clock skew or a stale isolate). The issue doesn't mention that
+  case, but it costs one subrequest. Other 403s (such as `InvalidProviderToken`, a wrong
+  key or team) fail without a retry.
+- **Retries:** at most one, after 1 s, on 429, 5xx or a network error (reported as
+  status 0). The re-sign retry is separate, so the worst case is **three subrequests per
+  device**. #4 must size its per-poll cap with that in mind.
+- **Dead tokens:** `410` (any reason), and `400` with `BadDeviceToken` or
+  `DeviceTokenNotForTopic`. The sender only reports them. `pushToDevice`
+  (`src/core/push.ts`) deletes the token's registrations, and #4 reuses it.
+- **`apns-expiration` is now + 12 hours**, ntfy's default `cache-duration`. A device
+  that's offline longer than that would usually find the message gone when it polls.
+- **APNs key ID, team and topic are plain vars.** Only the `.p8` is a secret
+  (`APNS_KEY`). The key is created as "Sandbox & Production", so one key serves both
+  hosts. Without `APNS_KEY` the context has no sender, which is the case in tests and
+  `wrangler dev`.
+- **The preview Worker** (`env.preview`, `pondping-relay-preview.pickysysadmin.ca`) has
+  its own D1 and rate-limit namespaces (2001–2003) and no cron. It's kept off
+  `*.workers.dev` like production, so it shares production's routing and TLS setup.
+- **`POST /v1/test-push`** is the integration test, instead of a script, because the
+  push has to leave from a deployed Worker. It exists only when `TEST_PUSH_SECRET` is
+  set. Without it the route doesn't match, so every method gets 404 and the route
+  can't be detected. The secret is compared by SHA-256 digest in constant time.
+- **The real-push acceptance check waits for app #12.** The app doesn't call
+  `registerForRemoteNotifications` yet, so there's no development-build token to push
+  to. Everything up to APNs accepting a request is in place. #12's session runs the
+  `curl` in README.md against its first token and ticks the box on #3.
