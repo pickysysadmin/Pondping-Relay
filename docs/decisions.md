@@ -174,7 +174,7 @@ the **Decisions** section of eric/Pondping#20. Anything here that departs from i
 ## Free plan through launch (2026-11-28)
 
 - **The relay stays on the Workers Free plan through the App Store launch**, and moves to
-  Workers Paid once the app reaches 15 downloads (Eric's call, recorded in
+  Workers Paid once the app reaches 750 downloads (Eric's call, recorded in
   eric/Pondping#20, "Every message costs a request"). Until then, one runaway server can
   use up the day's 100k requests and take the relay down for everyone until midnight
   UTC; that risk is accepted. The upgrade also raises the per-message push limits
