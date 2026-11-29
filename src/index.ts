@@ -23,13 +23,14 @@ function relayContext(env: RelayEnv, now: () => number): RelayContext {
 const unixNow = () => Math.floor(Date.now() / 1000);
 
 export default {
-  async fetch(request: Request, env: RelayEnv, _ctx: ExecutionContext): Promise<Response> {
+  async fetch(request: Request, env: RelayEnv, ctx: ExecutionContext): Promise<Response> {
     // Cloudflare always sets CF-Connecting-IP on requests from the internet.
     const clientIp = request.headers.get("cf-connecting-ip") ?? "unknown";
     return route(request, {
       ...relayContext(env, unixNow),
       clientIp,
       testPushSecret: env.TEST_PUSH_SECRET,
+      defer: (task) => ctx.waitUntil(task),
     });
   },
 

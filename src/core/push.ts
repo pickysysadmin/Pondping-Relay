@@ -1,9 +1,9 @@
-// Sending one push and acting on the answer. Used by POST /v1/test-push now and by the
-// poll handler in #4.
+// Sending one push and acting on the answer. Used by POST /v1/test-push and the poll
+// handler (src/core/poll.ts).
 
 import type { RelayContext } from "./context.ts";
 import type { ApnsPayload } from "./payload.ts";
-import type { ApnsResult, ApnsSender, Device } from "./ports.ts";
+import type { ApnsResult, ApnsSender, Device, SendOptions } from "./ports.ts";
 
 /**
  * Sends `payload` to `device`. If APNs says the token is dead (410 Unregistered, 400
@@ -14,8 +14,9 @@ export async function pushToDevice(
   ctx: RelayContext & { apns: ApnsSender },
   device: Device,
   payload: ApnsPayload,
+  options?: SendOptions,
 ): Promise<ApnsResult> {
-  const result = await ctx.apns.send(device, payload);
+  const result = await ctx.apns.send(device, payload, options);
   if (result.kind === "invalid-token") {
     await ctx.storage.deleteToken(device.token);
   }

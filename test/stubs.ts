@@ -8,6 +8,7 @@ import type {
   Device,
   RateLimiter,
   RateLimitScope,
+  SendOptions,
   Storage,
 } from "../src/core/ports.ts";
 
@@ -61,7 +62,7 @@ export class StubApnsSender implements ApnsSender {
   result: ApnsResult = { kind: "sent" };
   sent: [Device, ApnsPayload][] = [];
 
-  async send(device: Device, payload: ApnsPayload) {
+  async send(device: Device, payload: ApnsPayload, _options?: SendOptions) {
     this.sent.push([device, payload]);
     return this.result;
   }
@@ -71,12 +72,36 @@ export function stubContext(now = 1_800_000_000): RequestContext & {
   storage: MemoryStorage;
   rateLimiter: StubRateLimiter;
   apns: StubApnsSender;
+  deferred: Promise<unknown>[];
+  /** Waits for everything passed to `defer` so far. */
+  settle(): Promise<void>;
 } {
+  const deferred: Promise<unknown>[] = [];
   return {
     storage: new MemoryStorage(),
     rateLimiter: new StubRateLimiter(),
     apns: new StubApnsSender(),
     now: () => now,
     clientIp: "192.0.2.1",
+    deferred,
+    defer: (task) => void deferred.push(task),
+    settle: async () => void (await Promise.all(deferred)),
+  };
+}
+
+/** A throwaway P-256 key, as a .p8-style PEM plus its public half for verifying. */
+export async function testKey(): Promise<{ pem: string; publicKey: CryptoKey }> {
+  const pair = (await crypto.subtle.generateKey({ name: "ECDSA", namedCurve: "P-256" }, true, [
+    "sign",
+    "verify",
+  ])) as CryptoKeyPair;
+  const der = new Uint8Array(
+    (await crypto.subtle.exportKey("pkcs8", pair.privateKey)) as ArrayBuffer,
+  );
+  const b64 = btoa(String.fromCharCode(...der));
+  const lines = b64.match(/.{1,64}/g)!.join("\n");
+  return {
+    pem: `-----BEGIN PRIVATE KEY-----\n${lines}\n-----END PRIVATE KEY-----\n`,
+    publicKey: pair.publicKey,
   };
 }

@@ -20,4 +20,9 @@ export interface RequestContext extends RelayContext {
    * route answers 404, as if it didn't exist.
    */
   testPushSecret?: string | undefined;
+  /**
+   * Keeps `task` running after the response is sent (`ctx.waitUntil` on Workers). The
+   * task must handle its own errors.
+   */
+  defer(task: Promise<unknown>): void;
 }

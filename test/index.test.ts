@@ -45,9 +45,15 @@ describe("routing", () => {
     expect(await response.json()).toMatchObject({ error: "method_not_allowed" });
   });
 
-  it("routes the poll endpoint, which #4 implements", async () => {
-    const response = await fetchWorker("/" + HASH, { method: "POST" });
-    expect(response.status).toBe(501);
+  it("routes the poll endpoint, POST only", async () => {
+    const response = await fetchWorker("/" + HASH, {
+      method: "POST",
+      headers: { "x-poll-id": "abcDEF123456", "cf-connecting-ip": "198.51.100.200" },
+    });
+    expect(response.status).toBe(200);
+    const get = await fetchWorker("/" + HASH);
+    expect(get.status).toBe(405);
+    expect(get.headers.get("allow")).toBe("POST");
   });
 });
 

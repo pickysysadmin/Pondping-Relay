@@ -1,8 +1,9 @@
 // The relay's router: plain TypeScript and web-standard APIs only (CLAUDE.md, "Portable").
-// Routes are listed in docs/API.md. The poll handler lands in #4; until then it answers 501.
+// Routes are listed in docs/API.md.
 
 import type { RequestContext } from "./context.ts";
 import { error, json } from "./http.ts";
+import { poll } from "./poll.ts";
 import { deleteRegistrations, putRegistrations } from "./registrations.ts";
 import { testPush } from "./test-push.ts";
 import { isHash } from "./validation.ts";
@@ -13,9 +14,6 @@ interface Route {
   matches(path: string, ctx: RequestContext): boolean;
   methods: Partial<Record<string, Handler>>;
 }
-
-const notImplemented: Handler = () =>
-  error(501, "not_implemented", "This endpoint is not implemented yet.");
 
 const health: Handler = () => json({ status: "ok", api: "v1" });
 
@@ -36,7 +34,7 @@ const routes: Route[] = [
   {
     // ntfy's upstream poll request: POST /<64 lowercase hex>.
     matches: (path) => path.length === 65 && isHash(path.slice(1)),
-    methods: { POST: notImplemented }, // #4
+    methods: { POST: poll },
   },
 ];
 

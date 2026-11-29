@@ -124,3 +124,49 @@ the **Decisions** section of eric/Pondping#20. Anything here that departs from i
   `invalid-token`. So APNs accepted the provider JWT and rejected only the token. #12's
   session runs the `curl` in README.md against its first real token. A failure on the
   relay side becomes a relay bug.
+
+## #4 Upstream poll endpoint (2026-11-28)
+
+- **The APNs request budget is shared, and first attempts come first.** The Workers Free
+  plan allows 50 outside subrequests per invocation, and work in `waitUntil` counts
+  toward the same invocation. D1 and the rate limiter are Cloudflare services with a
+  separate budget of 1,000 (Workers limits page, checked 2026-11-28). A send can take up
+  to three APNs requests (#3), so the planned cap of 40 devices could need 120 and fail
+  partway through with "Too many subrequests". The cap stays at 40, and the 50 requests
+  are shared: every device's first attempt is reserved, and retries and re-signs take
+  the rest, first come first served (`mayRetry` in `SendOptions`, `src/core/ports.ts`).
+  A send refused a retry ends as `failed`. A hard cap of 16 (16 × 3 = 48) was the
+  alternative, but it would waste most of the budget, since retries are rare. Eric
+  agreed.
+- **On Workers Paid, raise `APNS_REQUESTS_PER_POLL`** (and the device cap) in
+  `src/core/limits.ts`. Paid allows 10,000 subrequests per invocation by default.
+- **No timing oracle.** Before the response, the handler does only what's the same for
+  every hash: the per-IP limit, the per-hash limit (for unknown hashes too), and the
+  `X-Poll-ID` check. The device lookup runs in `ctx.defer` (`waitUntil`) after the
+  response is sent, so a registered hash doesn't answer more slowly than an unknown one.
+  The issue's "unknown hash: no work done" therefore means no APNs work: the lookup still
+  runs, in the background. Eric agreed.
+- **The per-IP limit is checked first**, so a flooding server is turned away before it
+  uses up a hash's limit.
+- **The rate limits stay at 60 per minute per hash and 600 per minute per IP**, with
+  `Retry-After: 60`. ntfy doesn't retry, so a topic sending faster than one message a
+  second loses pushes past the limit but still delivers the messages to its
+  subscribers. Rejected requests still count toward the Workers request budget: at the
+  limit, one server would use the free plan's 100k requests a day in under three hours.
+  That's another reason for the move to Workers Paid at launch (eric/Pondping#20).
+- **Sends run 6 at a time**, the number of connections Workers allow to be open per
+  invocation, with a small worker pool in the core, so a self-hosted build behaves the
+  same. At 40 devices, with the 1 s retry delays, a fan-out fits well within
+  `waitUntil`'s 30 seconds.
+- **The body and other headers are never read**, so nothing ntfy adds later can break
+  the endpoint. `Authorization` stays ignored until #6.
+- **Without an APNs key** (tests, `wrangler dev`) the lookup runs and logs
+  `apns=unavailable`, and the request still answers `200`.
+- **The `501 not_implemented` placeholder is gone**, now that every route is built.
+- **Checked against a real ntfy server** (Docker `binwiederhier/ntfy:latest`, 2026-11-28),
+  with `base-url: http://localhost:8080` and `upstream-base-url` set to
+  `wrangler dev` through `host.docker.internal:8787`. Its poll request went to
+  `/sha256("http://localhost:8080/<topic>")`, the hash API.md describes. The relay
+  answered `200` for a registered and an unknown topic, and ntfy logged no warnings.
+  `wrangler dev` on its default `localhost` binding was reachable from Docker Desktop,
+  so it doesn't need `--ip 0.0.0.0`.

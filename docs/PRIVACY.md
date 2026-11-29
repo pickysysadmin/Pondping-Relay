@@ -45,7 +45,10 @@ user agents, push history or delivery counts.
 ## Logging
 
 - The relay's own logs contain **counts and status codes only**: never a hash, token,
-  message ID or IP address (#4).
+  message ID or IP address. A poll request logs one line such as
+  `poll: devices=2 capped=false sent=2 failed=0 invalid=0`, and an error logs only its
+  type (`poll: error=Error`), because an error message could quote a query or a token
+  (#4).
 - **Workers Logs is turned off** (`observability.enabled: false` in `wrangler.jsonc`),
   because its invocation logs would store each request's path, and the path is the
   topic hash.

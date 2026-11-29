@@ -38,8 +38,8 @@
 			"migrations_dir": "migrations"
 		}
 	],
-	// Workers Rate Limiting. The limits are provisional; #2 and #4 tune them, and
-	// docs/API.md "Limits" must match. Period must be 10 or 60 seconds.
+	// Workers Rate Limiting. Set in #2 and #4 (docs/decisions.md); docs/API.md "Limits"
+	// must match. Period must be 10 or 60 seconds.
 	// namespace_id is an arbitrary positive integer, unique per account.
 	"ratelimits": [
 		// POST /:hash, keyed by topic hash.

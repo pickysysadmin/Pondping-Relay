@@ -49,7 +49,16 @@ export type ApnsResult =
    */
   | { kind: "failed"; status: number; reason?: string | undefined };
 
+export interface SendOptions {
+  /**
+   * Asked before every attempt after the first (a retry or a re-sign). Answering false
+   * ends the send with `failed`. The poll handler uses it to share what's left of the
+   * per-invocation subrequest budget (#4). Absent means always allowed.
+   */
+  mayRetry?: (() => boolean) | undefined;
+}
+
 /** Sends one alert to APNs (fetch over HTTP/2 on Cloudflare). */
 export interface ApnsSender {
-  send(device: Device, payload: ApnsPayload): Promise<ApnsResult>;
+  send(device: Device, payload: ApnsPayload, options?: SendOptions): Promise<ApnsResult>;
 }

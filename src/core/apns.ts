@@ -6,7 +6,7 @@
 import { ApnsTokenCache, type ApnsCredentials } from "./apns-jwt.ts";
 import { APNS_EXPIRATION_SECONDS, APNS_RETRY_DELAY_MS } from "./limits.ts";
 import type { ApnsPayload } from "./payload.ts";
-import type { ApnsEnv, ApnsResult, ApnsSender, Device } from "./ports.ts";
+import type { ApnsEnv, ApnsResult, ApnsSender, Device, SendOptions } from "./ports.ts";
 
 export const APNS_HOSTS: Record<ApnsEnv, string> = {
   sandbox: "https://api.sandbox.push.apple.com",
@@ -46,20 +46,22 @@ export class FetchApnsSender implements ApnsSender {
   /**
    * At most one retry on 429, 5xx or a network error, and separately at most one re-sign
    * on 403 ExpiredProviderToken. Every attempt is a subrequest, so the worst case is
-   * three per device (#4 sizes its per-poll cap with that in mind).
+   * three per device. `options.mayRetry` is asked before each of those extra attempts,
+   * so the poll handler can keep a whole fan-out within its subrequest budget (#4).
    */
-  async send(device: Device, payload: ApnsPayload): Promise<ApnsResult> {
+  async send(device: Device, payload: ApnsPayload, options?: SendOptions): Promise<ApnsResult> {
     const body = JSON.stringify(payload);
+    const mayRetry = options?.mayRetry ?? (() => true);
     let retried = false;
     let resigned = false;
     for (;;) {
       const outcome = await this.#attempt(device, body);
-      if (outcome.kind === "expired-jwt" && !resigned) {
+      if (outcome.kind === "expired-jwt" && !resigned && mayRetry()) {
         resigned = true;
         this.#tokens.invalidate();
         continue;
       }
-      if (outcome.kind === "retryable" && !retried) {
+      if (outcome.kind === "retryable" && !retried && mayRetry()) {
         retried = true;
         await this.#sleep(APNS_RETRY_DELAY_MS);
         continue;

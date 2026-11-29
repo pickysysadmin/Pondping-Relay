@@ -10,6 +10,7 @@ import { FetchApnsSender } from "../src/core/apns.ts";
 import { APNS_EXPIRATION_SECONDS } from "../src/core/limits.ts";
 import { apnsPayload } from "../src/core/payload.ts";
 import type { Device } from "../src/core/ports.ts";
+import { testKey } from "./stubs.ts";
 
 const KEY_ID = "ABC123DEFG";
 const TEAM_ID = "8WB2PKB5YF";
@@ -17,23 +18,6 @@ const TOPIC = "ca.pickysysadmin.Pondping";
 const NOW = 1_800_000_000;
 const TOKEN = "ab".repeat(32);
 const PAYLOAD = apnsPayload("a".repeat(64), "abcDEF123456");
-
-/** A throwaway P-256 key, as a .p8-style PEM plus its public half for verifying. */
-async function testKey(): Promise<{ pem: string; publicKey: CryptoKey }> {
-  const pair = (await crypto.subtle.generateKey({ name: "ECDSA", namedCurve: "P-256" }, true, [
-    "sign",
-    "verify",
-  ])) as CryptoKeyPair;
-  const der = new Uint8Array(
-    (await crypto.subtle.exportKey("pkcs8", pair.privateKey)) as ArrayBuffer,
-  );
-  const b64 = btoa(String.fromCharCode(...der));
-  const lines = b64.match(/.{1,64}/g)!.join("\n");
-  return {
-    pem: `-----BEGIN PRIVATE KEY-----\n${lines}\n-----END PRIVATE KEY-----\n`,
-    publicKey: pair.publicKey,
-  };
-}
 
 function decodeBase64url(part: string): Uint8Array<ArrayBuffer> {
   const b64 = part.replace(/-/g, "+").replace(/_/g, "/");

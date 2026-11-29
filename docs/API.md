@@ -68,7 +68,12 @@ Responses:
 |---|---|
 | `200` | Accepted. The same for a hash with no registered devices, so the response doesn't reveal whether a hash is registered. Pushes go out after the response, so a `200` doesn't mean a push was delivered. |
 | `400 invalid_poll_id` | `X-Poll-ID` is missing or malformed. |
-| `429 rate_limited` | Over the per-hash or per-IP limit. ntfy logs 429 with a hint about rate limits. |
+| `429 rate_limited` | Over the per-IP or per-hash limit, with `Retry-After: 60`. ntfy logs 429 with a hint about rate limits. |
+
+The checks run in this order: the per-IP limit, the per-hash limit, then `X-Poll-ID`.
+None of them depends on whether the hash is registered, and the device lookup runs only
+after the response is sent. So neither the status nor the response time tells a caller
+whether a hash has devices (no timing oracle).
 
 ntfy treats any non-`200` as a failure, logs it and doesn't retry. The response body is
 ignored by ntfy; the relay sends `{"status":"ok"}` on `200`.
@@ -173,16 +178,17 @@ which it does on every launch anyway.
 
 ## Limits
 
-Values marked *provisional* are set in `wrangler.jsonc` and tuned in #2 and #4. Keep
-this table in sync with them.
+The rate limits are set in `wrangler.jsonc`, the others in `src/core/limits.ts`. Keep this
+table in sync with both.
 
 | Limit | Value |
 |---|---|
 | Hashes per registration | 200 |
 | Registration body size | 32 KiB |
-| Devices pushed per poll request | 40 (*provisional*, #4: Workers allow 50 subrequests per request on the free plan). Devices past the cap get no push for that message. |
-| Poll requests per hash | 60 per minute (*provisional*) |
-| Poll requests per source IP (ntfy server) | 600 per minute (*provisional*) |
+| Devices pushed per poll request | 40, the most recently registered (#4). Devices past the cap get no push for that message. |
+| APNs requests per poll request | 50 in all (#4), the Workers Free plan's limit on outside requests per invocation. Each device's first attempt is reserved; retries share the rest, so with 40 devices up to 10 sends can retry. |
+| Poll requests per hash | 60 per minute (#4) |
+| Poll requests per source IP (ntfy server) | 600 per minute (#4) |
 | Registration calls per source IP | 10 per minute (#2; see docs/decisions.md for the CGNAT and D1-write caveats) |
 | Registration expiry | 60 days without a `PUT` (#2) |
 
@@ -215,6 +221,5 @@ Clients branch on `error`, never on `message`.
 | `rate_limited` | 429 | Over a rate limit. `Retry-After` is in seconds. |
 | `unauthorized` | 401 | `POST /v1/test-push` only: missing or wrong bearer secret. |
 | `apns_unavailable` | 503 | `POST /v1/test-push` only: the APNs key isn't configured. |
-| `not_implemented` | 501 | Only during development: the route exists but its issue isn't done yet. |
 
 The app should retry `429` and `5xx` with backoff and treat other `4xx` as a bug.

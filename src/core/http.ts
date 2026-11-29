@@ -3,7 +3,6 @@
 export type ErrorCode =
   | "not_found"
   | "method_not_allowed"
-  | "not_implemented"
   | "invalid_json"
   | "invalid_token"
   | "invalid_platform"

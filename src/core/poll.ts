@@ -1,0 +1,121 @@
+// POST /<hash>: ntfy's upstream poll request (docs/API.md). Plain TypeScript and
+// web-standard APIs only (CLAUDE.md, "Portable").
+//
+// The response must not reveal whether a hash has devices, not even through its timing,
+// so everything before the response is the same for every hash: both rate limits and
+// the X-Poll-ID check. The device lookup and the pushes run after it, in `ctx.defer`.
+
+import type { RelayContext, RequestContext } from "./context.ts";
+import { error, json } from "./http.ts";
+import {
+  APNS_CONCURRENCY,
+  APNS_REQUESTS_PER_POLL,
+  MAX_DEVICES_PER_POLL,
+  RATE_LIMIT_RETRY_AFTER_SECONDS,
+} from "./limits.ts";
+import { apnsPayload } from "./payload.ts";
+import type { ApnsResult, ApnsSender, Device } from "./ports.ts";
+import { pushToDevice } from "./push.ts";
+import { isPollId } from "./validation.ts";
+
+export async function poll(request: Request, ctx: RequestContext): Promise<Response> {
+  // The router only matches "/" + 64 lowercase hex characters.
+  const hash = new URL(request.url).pathname.slice(1);
+
+  // Per IP first, so a flooding server is turned away before it uses up a hash's limit.
+  // The hash limit is checked for unknown hashes too, so a 429 says nothing either.
+  if (
+    !(await ctx.rateLimiter.allow("poll-ip", ctx.clientIp)) ||
+    !(await ctx.rateLimiter.allow("poll-hash", hash))
+  ) {
+    return error(429, "rate_limited", "Too many poll requests.", {
+      "retry-after": String(RATE_LIMIT_RETRY_AFTER_SECONDS),
+    });
+  }
+
+  const pollId = request.headers.get("x-poll-id");
+  if (pollId === null || !isPollId(pollId)) {
+    return error(400, "invalid_poll_id", "X-Poll-ID must be 12 [A-Za-z0-9] characters.");
+  }
+
+  // The body and any other headers are ignored (ntfy sends none today, and may add some).
+  ctx.defer(fanOut(ctx, hash, pollId));
+  return json({ status: "ok" });
+}
+
+export interface FanOutCounts {
+  devices: number;
+  /** True when more devices were registered than MAX_DEVICES_PER_POLL. */
+  capped: boolean;
+  sent: number;
+  failed: number;
+  invalid: number;
+}
+
+/**
+ * Pushes to the devices registered for `hash`, at most MAX_DEVICES_PER_POLL of them and
+ * at most APNS_REQUESTS_PER_POLL APNs requests in all. Never throws. Logs counts only
+ * (docs/PRIVACY.md, "Logging").
+ */
+export async function fanOut(ctx: RelayContext, hash: string, pollId: string): Promise<FanOutCounts> {
+  const counts: FanOutCounts = { devices: 0, capped: false, sent: 0, failed: 0, invalid: 0 };
+  try {
+    const found = await ctx.storage.devicesForHash(hash, MAX_DEVICES_PER_POLL + 1);
+    const devices = found.slice(0, MAX_DEVICES_PER_POLL);
+    counts.devices = devices.length;
+    counts.capped = found.length > MAX_DEVICES_PER_POLL;
+
+    const apns = ctx.apns;
+    if (devices.length > 0 && !apns) {
+      console.log(`poll: devices=${counts.devices} apns=unavailable`);
+      return counts;
+    }
+    if (apns) await pushAll(ctx, apns, devices, apnsPayload(hash, pollId), counts);
+  } catch (e) {
+    // The error's name only: a message could quote a query or a token.
+    console.log(`poll: error=${e instanceof Error ? e.name : "unknown"}`);
+    return counts;
+  }
+  console.log(
+    `poll: devices=${counts.devices} capped=${counts.capped} sent=${counts.sent} ` +
+      `failed=${counts.failed} invalid=${counts.invalid}`,
+  );
+  return counts;
+}
+
+async function pushAll(
+  ctx: RelayContext,
+  apns: ApnsSender,
+  devices: Device[],
+  payload: ReturnType<typeof apnsPayload>,
+  counts: FanOutCounts,
+): Promise<void> {
+  // Every device's first attempt is reserved up front; retries and re-signs take what's
+  // left, first come first served.
+  let spare = APNS_REQUESTS_PER_POLL - devices.length;
+  const mayRetry = () => {
+    if (spare <= 0) return false;
+    spare--;
+    return true;
+  };
+
+  const tally = (result: ApnsResult) => {
+    if (result.kind === "sent") counts.sent++;
+    else if (result.kind === "invalid-token") counts.invalid++;
+    else counts.failed++;
+  };
+
+  let next = 0;
+  const worker = async () => {
+    while (next < devices.length) {
+      const device = devices[next++]!;
+      try {
+        tally(await pushToDevice({ ...ctx, apns }, device, payload, { mayRetry }));
+      } catch {
+        // Deleting a dead token failed, or the sender threw. Count it and carry on.
+        counts.failed++;
+      }
+    }
+  };
+  await Promise.all(Array.from({ length: Math.min(APNS_CONCURRENCY, devices.length) }, worker));
+}
