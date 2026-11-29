@@ -198,7 +198,10 @@ the **Decisions** section of eric/Pondping#20. Anything here that departs from i
 - **Migrations run before the deploy**, so the new code never meets an old schema. In
   return, every migration must work with the Worker version still live (RUNBOOK.md).
 - **The deploy ends with `GET /health` on the production hostname**, so a deploy that
-  succeeded but doesn't serve shows up as a failed run.
+  succeeded but doesn't serve shows up as a failed run. It resolves the name over DoH
+  (`curl --doh-url`): on the first deploy the runner's resolver still had a cached
+  "no such host" from before the domain existed, and the check failed although the
+  Worker was serving.
 - **`WRANGLER_SEND_METRICS=false`** in CI, so wrangler doesn't send usage telemetry from
   the runner.
 - **Token scope:** the "Edit Cloudflare Workers" template limited to one account and the
