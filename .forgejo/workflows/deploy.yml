@@ -12,22 +12,21 @@ on:
 
 jobs:
   test:
-    runs-on: docker
-    container:
-      image: node:22-bookworm
+    runs-on: ubuntu-24.04
     env:
       WRANGLER_SEND_METRICS: "false"
     steps:
       - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
       - run: npm ci
       - run: npm run typecheck
       - run: npm test
 
   deploy:
     needs: test
-    runs-on: docker
-    container:
-      image: node:22-bookworm
+    runs-on: ubuntu-24.04
     env:
       # Repo Actions secrets. APNS_KEY is not here: it's a Worker secret in Cloudflare.
       CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
@@ -35,6 +34,9 @@ jobs:
       WRANGLER_SEND_METRICS: "false"
     steps:
       - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
       - run: npm ci
       # Migrations first, so new code never runs against an old schema. Migrations must
       # therefore stay backward compatible with the Worker version still running.

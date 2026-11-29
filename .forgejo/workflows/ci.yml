@@ -11,14 +11,16 @@ on:
 
 jobs:
   test:
-    # The runner's label. Debian, not Alpine: the tests run inside workerd, which needs glibc.
-    runs-on: docker
-    container:
-      image: node:22-bookworm
+    # A pinned runner label rather than ubuntu-latest, so an image change is deliberate.
+    # glibc-based, which workerd (the test runtime) needs.
+    runs-on: ubuntu-24.04
     env:
       WRANGLER_SEND_METRICS: "false"
     steps:
       - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
       - run: npm ci
       - run: npm run typecheck
       - run: npm test

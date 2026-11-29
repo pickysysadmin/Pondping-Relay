@@ -189,12 +189,12 @@ the **Decisions** section of eric/Pondping#20. Anything here that departs from i
   instead of being triggered by ci.yml, because Forgejo Actions doesn't reliably support
   chaining workflows (`workflow_run`). So ci.yml skips `main` (`branches-ignore`), and
   `main` isn't tested twice per push.
-- **`node:22-bookworm`, not Alpine.** The tests run in workerd, which is built against
-  glibc. Node 22 matches `engines` in `package.json`. Node comes from the image, so
-  there's no `setup-node` step.
-- **`runs-on: docker`**: the Forgejo runner's default label. The label couldn't be checked
-  from this session (the read-only token can't list user-level runners). If the runner
-  uses another label, change it in both workflow files.
+- **`runs-on: ubuntu-24.04`** with `actions/setup-node` (Node 22, matching `engines`).
+  The runner offers `ubuntu-latest`, `ubuntu-24.04`, `ubuntu-22.04` and `ubuntu-20.04`;
+  the pinned label means an image upgrade is a deliberate commit. The images are
+  glibc-based, which workerd (the test runtime) needs. The repo's `REGISTRY_USER` and
+  `REGISTRY_PASSWORD` secrets are for the runner and aren't referenced by these workflows.
+  The first push asked for `runs-on: docker`, which no runner has, and sat waiting.
 - **Migrations run before the deploy**, so the new code never meets an old schema. In
   return, every migration must work with the Worker version still live (RUNBOOK.md).
 - **The deploy ends with `GET /health` on the production hostname**, so a deploy that
