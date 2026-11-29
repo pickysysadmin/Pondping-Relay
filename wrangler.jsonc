@@ -7,9 +7,15 @@
 	"compatibility_date": "2026-11-27",
 	// The relay is served only on a domain Eric controls (see CLAUDE.md, "Portable").
 	// ntfy admins hard-code the hostname, so *.workers.dev and preview URLs stay off.
-	// The custom-domain route is added in #5.
+	// The production hostname (#5). Every ntfy admin hard-codes it, so it must never change.
 	"workers_dev": false,
 	"preview_urls": false,
+	"routes": [
+		{
+			"pattern": "pondping-relay.pickysysadmin.ca",
+			"custom_domain": true
+		}
+	],
 	// Workers Logs would store invocation logs, which include the request path, and the
 	// path is the topic hash. Keep it off (docs/PRIVACY.md).
 	"observability": {

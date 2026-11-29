@@ -179,3 +179,32 @@ the **Decisions** section of eric/Pondping#20. Anything here that departs from i
   use up the day's 100k requests and take the relay down for everyone until midnight
   UTC; that risk is accepted. The upgrade also raises the per-message push limits
   (eric/Pondping-Relay#7).
+
+## #5 CI/CD and production deploy (2026-11-28)
+
+- **Production is served on `pondping-relay.pickysysadmin.ca`** as a Workers Custom
+  Domain (`routes` with `custom_domain: true`), like the preview Worker. The issue's
+  example `relay.<your domain>` was superseded by CLAUDE.md and eric/Pondping#20.
+- **deploy.yml runs the tests itself** (a `test` job, then `deploy` with `needs: test`)
+  instead of being triggered by ci.yml, because Forgejo Actions doesn't reliably support
+  chaining workflows (`workflow_run`). So ci.yml skips `main` (`branches-ignore`), and
+  `main` isn't tested twice per push.
+- **`node:22-bookworm`, not Alpine.** The tests run in workerd, which is built against
+  glibc. Node 22 matches `engines` in `package.json`. Node comes from the image, so
+  there's no `setup-node` step.
+- **`runs-on: docker`**: the Forgejo runner's default label. The label couldn't be checked
+  from this session (the read-only token can't list user-level runners). If the runner
+  uses another label, change it in both workflow files.
+- **Migrations run before the deploy**, so the new code never meets an old schema. In
+  return, every migration must work with the Worker version still live (RUNBOOK.md).
+- **The deploy ends with `GET /health` on the production hostname**, so a deploy that
+  succeeded but doesn't serve shows up as a failed run.
+- **`WRANGLER_SEND_METRICS=false`** in CI, so wrangler doesn't send usage telemetry from
+  the runner.
+- **Token scope:** the "Edit Cloudflare Workers" template limited to one account and the
+  `pickysysadmin.ca` zone, plus D1 Edit, minus KV and R2 (RUNBOOK.md). The template's
+  contents were checked against Cloudflare's API token templates page (2026-11-28).
+  Whether the custom domain also needs DNS Edit isn't documented there, so it's left out
+  until the first deploy shows otherwise.
+- **The preview Worker stays a manual deploy** (`wrangler deploy --env preview`). It's
+  for one-off APNs tests, and deploying it on every push would only spend requests.

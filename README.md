@@ -9,6 +9,7 @@ the message from the ntfy server itself, so **the relay never sees message conte
 - [docs/API.md](docs/API.md): the contract between ntfy, the relay and the app
 - [docs/PRIVACY.md](docs/PRIVACY.md): what's stored, for how long, and who can see what
 - [docs/decisions.md](docs/decisions.md): why things are the way they are
+- [docs/RUNBOOK.md](docs/RUNBOOK.md): deploys, rollback, secrets, APNs key rotation, logs, plan limits
 - Roadmap: [eric/Pondping#20](https://git.pickysysadmin.ca/eric/Pondping/issues/20)
 
 ## For ntfy server admins
@@ -57,7 +58,7 @@ npx wrangler d1 create pondping-relay
 | `npm run types` | Regenerates `worker-configuration.d.ts`. Run it after changing bindings in `wrangler.jsonc`, and commit the result. |
 | `npm run db:migrate:local` | Applies `migrations/` to the local D1 used by `npm run dev`. |
 | `npm run db:migrate` | Applies `migrations/` to the production D1. |
-| `npm run deploy` | Deploys to Cloudflare. CI does this from #5 on, so you normally won't run it yourself. |
+| `npm run deploy` | Deploys to Cloudflare. CI does this on every push to `main`, so you normally won't run it yourself. |
 
 Try it locally:
 
@@ -65,6 +66,14 @@ Try it locally:
 npm run dev
 curl -i http://localhost:8787/health
 ```
+
+### CI/CD
+
+Forgejo Actions (`.forgejo/workflows/`) type-checks and tests every pull request and
+branch. A push to `main` runs the tests, then applies D1 migrations and deploys
+production. A failing test stops the deploy. The repo needs the `CLOUDFLARE_API_TOKEN` and
+`CLOUDFLARE_ACCOUNT_ID` Actions secrets; how to create the token is in
+[docs/RUNBOOK.md](docs/RUNBOOK.md). The preview Worker isn't deployed by CI.
 
 ### APNs doesn't work locally
 
@@ -114,5 +123,6 @@ src/core/            Plain TypeScript: router, validation, APNs payload, JWT and
 src/cloudflare/      Cloudflare implementations of the ports (from #2)
 migrations/          Plain-SQLite D1 migrations (from #2)
 test/                Vitest tests, run in workerd
-docs/                API contract, privacy, decisions
+docs/                API contract, privacy, decisions, runbook
+.forgejo/workflows/  CI (tests) and deploy
 ```

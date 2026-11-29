@@ -1,0 +1,24 @@
+# Type check and tests for pull requests and branches other than main.
+# Pushes to main are tested by deploy.yml, which deploys only if the tests pass,
+# so main isn't tested twice (docs/decisions.md, #5).
+name: CI
+
+on:
+  pull_request:
+  push:
+    branches-ignore:
+      - main
+
+jobs:
+  test:
+    # The runner's label. Debian, not Alpine: the tests run inside workerd, which needs glibc.
+    runs-on: docker
+    container:
+      image: node:22-bookworm
+    env:
+      WRANGLER_SEND_METRICS: "false"
+    steps:
+      - uses: actions/checkout@v4
+      - run: npm ci
+      - run: npm run typecheck
+      - run: npm test

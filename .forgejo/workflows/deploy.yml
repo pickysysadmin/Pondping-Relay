@@ -1,0 +1,44 @@
+# Every push to main: type check and test, then migrate the production D1 and deploy.
+# A failing test stops the run before anything reaches Cloudflare.
+# The tests are repeated here rather than chained from ci.yml, because Forgejo doesn't
+# reliably trigger one workflow from another (docs/decisions.md, #5).
+# Rollback and secrets: docs/RUNBOOK.md.
+name: Deploy
+
+on:
+  push:
+    branches:
+      - main
+
+jobs:
+  test:
+    runs-on: docker
+    container:
+      image: node:22-bookworm
+    env:
+      WRANGLER_SEND_METRICS: "false"
+    steps:
+      - uses: actions/checkout@v4
+      - run: npm ci
+      - run: npm run typecheck
+      - run: npm test
+
+  deploy:
+    needs: test
+    runs-on: docker
+    container:
+      image: node:22-bookworm
+    env:
+      # Repo Actions secrets. APNS_KEY is not here: it's a Worker secret in Cloudflare.
+      CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+      CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+      WRANGLER_SEND_METRICS: "false"
+    steps:
+      - uses: actions/checkout@v4
+      - run: npm ci
+      # Migrations first, so new code never runs against an old schema. Migrations must
+      # therefore stay backward compatible with the Worker version still running.
+      - run: npm run db:migrate
+      - run: npm run deploy
+      - name: Health check
+        run: curl -fsS --retry 5 --retry-delay 5 --retry-all-errors https://pondping-relay.pickysysadmin.ca/health
