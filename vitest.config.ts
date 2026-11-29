@@ -1,10 +1,17 @@
-import { cloudflareTest } from "@cloudflare/vitest-plugin";
+import { cloudflareTest, readD1Migrations } from "@cloudflare/vitest-plugin";
 import { defineConfig } from "vitest/config";
 
 export default defineConfig({
   plugins: [
-    cloudflareTest({
+    cloudflareTest(async () => ({
       wrangler: { configPath: "./wrangler.jsonc" },
-    }),
+      // test/apply-migrations.ts applies these to the local test D1 before each file.
+      miniflare: {
+        bindings: { TEST_MIGRATIONS: await readD1Migrations("./migrations") },
+      },
+    })),
   ],
+  test: {
+    setupFiles: ["./test/apply-migrations.ts"],
+  },
 });

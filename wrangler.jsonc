@@ -15,6 +15,10 @@
 	"observability": {
 		"enabled": false
 	},
+	// Daily expiry of registrations not refreshed for 60 days (#2, docs/PRIVACY.md). UTC.
+	"triggers": {
+		"crons": ["17 4 * * *"]
+	},
 	"d1_databases": [
 		{
 			"binding": "DB",

@@ -1,11 +1,12 @@
 // The relay's router: plain TypeScript and web-standard APIs only (CLAUDE.md, "Portable").
-// Routes are listed in docs/API.md. The poll and registration handlers land in #2 and #4;
-// until then those routes answer 501.
+// Routes are listed in docs/API.md. The poll handler lands in #4; until then it answers 501.
 
+import type { RequestContext } from "./context.ts";
 import { error, json } from "./http.ts";
+import { deleteRegistrations, putRegistrations } from "./registrations.ts";
 import { isHash } from "./validation.ts";
 
-type Handler = (request: Request) => Response | Promise<Response>;
+type Handler = (request: Request, ctx: RequestContext) => Response | Promise<Response>;
 
 interface Route {
   matches(path: string): boolean;
@@ -24,7 +25,7 @@ const routes: Route[] = [
   },
   {
     matches: (path) => path === "/v1/registrations",
-    methods: { PUT: notImplemented, DELETE: notImplemented }, // #2
+    methods: { PUT: putRegistrations, DELETE: deleteRegistrations },
   },
   {
     // ntfy's upstream poll request: POST /<64 lowercase hex>.
@@ -33,7 +34,7 @@ const routes: Route[] = [
   },
 ];
 
-export async function route(request: Request): Promise<Response> {
+export async function route(request: Request, ctx: RequestContext): Promise<Response> {
   const { pathname } = new URL(request.url);
   const match = routes.find((r) => r.matches(pathname));
   if (!match) {
@@ -45,7 +46,7 @@ export async function route(request: Request): Promise<Response> {
       allow: Object.keys(match.methods).join(", "),
     });
   }
-  const response = await handler(request);
+  const response = await handler(request, ctx);
   return request.method === "HEAD"
     ? new Response(null, { status: response.status, headers: response.headers })
     : response;

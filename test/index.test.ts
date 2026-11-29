@@ -45,16 +45,9 @@ describe("routing", () => {
     expect(await response.json()).toMatchObject({ error: "method_not_allowed" });
   });
 
-  it("routes the endpoints that later issues implement", async () => {
-    const requests: [string, string][] = [
-      ["/" + HASH, "POST"], // #4
-      ["/v1/registrations", "PUT"], // #2
-      ["/v1/registrations", "DELETE"], // #2
-    ];
-    for (const [path, method] of requests) {
-      const response = await fetchWorker(path, { method });
-      expect(response.status, `${method} ${path}`).toBe(501);
-    }
+  it("routes the poll endpoint, which #4 implements", async () => {
+    const response = await fetchWorker("/" + HASH, { method: "POST" });
+    expect(response.status).toBe(501);
   });
 });
 

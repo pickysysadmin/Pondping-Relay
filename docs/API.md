@@ -163,7 +163,7 @@ this table in sync with them.
 | Devices pushed per poll request | 40 (*provisional*, #4: Workers allow 50 subrequests per request on the free plan). Devices past the cap get no push for that message. |
 | Poll requests per hash | 60 per minute (*provisional*) |
 | Poll requests per source IP (ntfy server) | 600 per minute (*provisional*) |
-| Registration calls per source IP | 10 per minute (*provisional*) |
+| Registration calls per source IP | 10 per minute (#2; see docs/decisions.md for the CGNAT and D1-write caveats) |
 | Registration expiry | 60 days without a `PUT` (#2) |
 
 Workers Rate Limiting is per Cloudflare location and eventually consistent, so the

@@ -39,3 +39,45 @@ the **Decisions** section of eric/Pondping#20. Anything here that departs from i
     `upstream-base-url` is set.
 - **Token length is 64–200 hex characters**, not exactly 64, because Apple says not to
   hard-code the token's length.
+
+## #2 Device registration (2026-11-28)
+
+- **Handlers get a context** (`src/core/context.ts`): storage, rate limiter, clock and the
+  client IP. `src/index.ts` builds it from `env` and `CF-Connecting-IP`. A self-hosted
+  build fills the same context from its socket address and SQLite.
+- **The replace is one D1 batch** of `DELETE … WHERE token` plus a single
+  `INSERT … SELECT … FROM json_each(?)`. A D1 batch is one transaction. One statement for
+  all hashes, because a multi-row `VALUES` list would pass D1's 100 bound parameters per
+  statement at 20 rows. `json_each` is plain SQLite, so the SQL carries over.
+- **An empty `hashes` array goes through the same replace**, which just deletes, so `PUT`
+  with `[]` and `DELETE` behave alike, as API.md says.
+- **The schema adds `NOT NULL` and `CHECK` constraints** on `env` and `platform` to the
+  columns the issue lists. No other columns, and no index on `updated_at`: the daily
+  expiry scans the table once a day, which is cheaper than maintaining an index on
+  every write.
+- **The rate limit is checked before the body is read**, so a rate-limited caller costs
+  no parsing. The body is read with a 32 KiB cap while streaming, as well as by
+  `Content-Length`, so a body without a length can't be buffered whole.
+- **The registration limit stays at 10 calls per minute per IP**, with `Retry-After: 60`
+  (the limiter's period). The app calls `PUT` on launch and on subscription changes, so
+  one device needs far less. Two caveats, noted for later:
+  - Devices behind carrier CGNAT share an IP. At launch scale that could produce
+    occasional 429s, which the app retries with backoff. Revisit if it shows up.
+  - **D1 write budget.** Each `PUT` rewrites every row for the token (delete + insert),
+    and D1 counts each `registrations_hash` index update as one more row written, so a
+    200-hash `PUT` costs about 800 rows written. The free plan allows 100k rows written
+    per day (Workers pricing page, checked 2026-11-28), so one IP at the limit could use
+    the day's budget in under 15 minutes. The per-IP limit is approximate and per location, so it doesn't fully
+    protect this. That's another reason for the move to Workers Paid at launch
+    (eric/Pondping#20, "Every message costs a request"), which includes 50M rows
+    written per month.
+- **`devicesForHash` returns the most recently registered devices first**, so if the
+  per-poll cap (#4) bites, the devices left out are the stalest.
+- **The expiry job runs daily at 04:17 UTC** (`triggers.crons`) and uses the controller's
+  `scheduledTime` as "now", so tests can drive it. A row exactly 60 days old is kept; one
+  second older is deleted. It logs only the count of rows removed.
+- **Tests apply `migrations/` with `applyD1Migrations`** in a setup file
+  (`test/apply-migrations.ts`), fed by `readD1Migrations` in `vitest.config.ts`. Worker-
+  level tests use real D1 and the real local rate limiter, giving each request its own
+  `CF-Connecting-IP`. Validation tests call the core router with the stubs in
+  `test/stubs.ts`.
