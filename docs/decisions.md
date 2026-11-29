@@ -117,7 +117,10 @@ the **Decisions** section of eric/Pondping#20. Anything here that departs from i
   push has to leave from a deployed Worker. It exists only when `TEST_PUSH_SECRET` is
   set. Without it the route doesn't match, so every method gets 404 and the route
   can't be detected. The secret is compared by SHA-256 digest in constant time.
-- **The real-push acceptance check waits for app #12.** The app doesn't call
-  `registerForRemoteNotifications` yet, so there's no development-build token to push
-  to. Everything up to APNs accepting a request is in place. #12's session runs the
-  `curl` in README.md against its first token and ticks the box on #3.
+- **The real-push acceptance check moved to app #12, and #3 was closed without it**
+  (Eric's call). The app doesn't call `registerForRemoteNotifications` yet, so there's
+  no development-build token to push to, and leaving #3 open would block #4. From the
+  deployed preview Worker, a test push with a fake sandbox token came back
+  `invalid-token`. So APNs accepted the provider JWT and rejected only the token. #12's
+  session runs the `curl` in README.md against its first real token. A failure on the
+  relay side becomes a relay bug.
