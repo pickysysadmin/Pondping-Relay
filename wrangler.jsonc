@@ -79,6 +79,10 @@
 		"preview": {
 			"workers_dev": false,
 			"preview_urls": false,
+			// `triggers` is inherited from the top level, so switch the expiry cron off here.
+			"triggers": {
+				"crons": []
+			},
 			"routes": [
 				{
 					"pattern": "pondping-relay-preview.pickysysadmin.ca",

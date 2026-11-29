@@ -110,8 +110,9 @@ the **Decisions** section of eric/Pondping#20. Anything here that departs from i
   hosts. Without `APNS_KEY` the context has no sender, which is the case in tests and
   `wrangler dev`.
 - **The preview Worker** (`env.preview`, `pondping-relay-preview.pickysysadmin.ca`) has
-  its own D1 and rate-limit namespaces (2001–2003) and no cron. It's kept off
-  `*.workers.dev` like production, so it shares production's routing and TLS setup.
+  its own D1 and rate-limit namespaces (2001–2003) and no cron (`triggers` is inherited,
+  so it sets `crons: []`). It's kept off `*.workers.dev`
+  like production, so it shares production's routing and TLS setup.
 - **`POST /v1/test-push`** is the integration test, instead of a script, because the
   push has to leave from a deployed Worker. It exists only when `TEST_PUSH_SECRET` is
   set. Without it the route doesn't match, so every method gets 404 and the route
