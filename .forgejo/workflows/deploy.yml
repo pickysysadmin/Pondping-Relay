@@ -43,4 +43,9 @@ jobs:
       - run: npm run db:migrate
       - run: npm run deploy
       - name: Health check
-        run: curl -fsS --retry 5 --retry-delay 5 --retry-all-errors https://pondping-relay.pickysysadmin.ca/health
+        # Resolved over DoH, so a "no such host" the runner's resolver cached before the
+        # domain existed can't fail the check (it did on the first deploy).
+        run: >-
+          curl -fsS --doh-url https://cloudflare-dns.com/dns-query
+          --retry 5 --retry-delay 5 --retry-all-errors
+          https://pondping-relay.pickysysadmin.ca/health
