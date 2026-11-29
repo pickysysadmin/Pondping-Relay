@@ -68,7 +68,7 @@ the **Decisions** section of eric/Pondping#20. Anything here that departs from i
     200-hash `PUT` costs about 800 rows written. The free plan allows 100k rows written
     per day (Workers pricing page, checked 2026-11-28), so one IP at the limit could use
     the day's budget in under 15 minutes. The per-IP limit is approximate and per location, so it doesn't fully
-    protect this. That's another reason for the move to Workers Paid at launch
+    protect this. That's another reason for the move to Workers Paid
     (eric/Pondping#20, "Every message costs a request"), which includes 50M rows
     written per month.
 - **`devicesForHash` returns the most recently registered devices first**, so if the
@@ -153,7 +153,7 @@ the **Decisions** section of eric/Pondping#20. Anything here that departs from i
   second loses pushes past the limit but still delivers the messages to its
   subscribers. Rejected requests still count toward the Workers request budget: at the
   limit, one server would use the free plan's 100k requests a day in under three hours.
-  That's another reason for the move to Workers Paid at launch (eric/Pondping#20).
+  That's another reason for the move to Workers Paid (eric/Pondping#20).
 - **Sends run 6 at a time**, the number of connections Workers allow to be open per
   invocation, with a small worker pool in the core, so a self-hosted build behaves the
   same. At 40 devices, with the 1 s retry delays, a fan-out fits well within
@@ -170,3 +170,12 @@ the **Decisions** section of eric/Pondping#20. Anything here that departs from i
   answered `200` for a registered and an unknown topic, and ntfy logged no warnings.
   `wrangler dev` on its default `localhost` binding was reachable from Docker Desktop,
   so it doesn't need `--ip 0.0.0.0`.
+
+## Free plan through launch (2026-11-28)
+
+- **The relay stays on the Workers Free plan through the App Store launch**, and moves to
+  Workers Paid once the app reaches 15 downloads (Eric's call, recorded in
+  eric/Pondping#20, "Every message costs a request"). Until then, one runaway server can
+  use up the day's 100k requests and take the relay down for everyone until midnight
+  UTC; that risk is accepted. The upgrade also raises the per-message push limits
+  (eric/Pondping-Relay#7).
