@@ -50,6 +50,7 @@ function fetchWorker(request: Request, ip = `198.51.100.${++ipCounter % 250}`): 
 
 beforeEach(async () => {
   await env.DB.exec("DELETE FROM registrations");
+  await env.DB.exec("DELETE FROM write_budget");
 });
 
 describe("PUT /v1/registrations through the Worker and D1", () => {
@@ -111,7 +112,8 @@ describe("PUT /v1/registrations through the Worker and D1", () => {
     expect(await rows()).toEqual([]);
   });
 
-  it("refreshes updated_at on every PUT", async () => {
+  // Within the refresh interval an unchanged PUT writes nothing (#10, write-budget.test.ts).
+  it("refreshes updated_at on a PUT once the rows are old enough", async () => {
     await fetchWorker(put({ hashes: [H1] }));
     await env.DB.prepare("UPDATE registrations SET updated_at = 1").run();
     await fetchWorker(put({ hashes: [H1] }));
@@ -258,7 +260,7 @@ describe("stale cleanup", () => {
     await seed(fresh, H2, now - DAY);
 
     await worker.scheduled(
-      createScheduledController({ scheduledTime: now * 1000, cron: "17 4 * * *" }),
+      createScheduledController({ scheduledTime: now * 1000, cron: "7 0 * * *" }),
       env,
       createExecutionContext(),
     );

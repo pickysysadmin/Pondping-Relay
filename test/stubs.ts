@@ -10,6 +10,7 @@ import type {
   RateLimitScope,
   SendOptions,
   Storage,
+  TokenRow,
 } from "../src/core/ports.ts";
 
 interface Row extends Device {
@@ -21,8 +22,30 @@ interface Row extends Device {
 /** In-memory Storage with the same semantics as D1Storage. */
 export class MemoryStorage implements Storage {
   rows: Row[] = [];
+  /** Write count per UTC day, as in the write_budget table. */
+  budget = new Map<number, number>();
+  /** Calls that write registration rows: replaceRegistrations and deleteToken. */
+  writes = 0;
+
+  async registrationsOf(token: string): Promise<TokenRow[]> {
+    return this.rows
+      .filter((r) => r.token === token)
+      .map(({ hash, platform, env, updated_at }) => ({ hash, platform, env, updatedAt: updated_at }));
+  }
+
+  async reserveWrites(day: number, rows: number, cap: number) {
+    const total = (this.budget.get(day) ?? 0) + rows;
+    if (total > cap) return false;
+    this.budget.set(day, total);
+    return true;
+  }
+
+  async deleteWriteBudgetBefore(day: number) {
+    for (const d of this.budget.keys()) if (d < day) this.budget.delete(d);
+  }
 
   async replaceRegistrations(device: Device, hashes: readonly string[], now: number) {
+    this.writes++;
     // The verified bit survives a PUT unless the env changes, as in D1Storage.
     const verified = this.rows.some(
       (r) => r.token === device.token && r.env === device.env && r.verified,
@@ -36,6 +59,7 @@ export class MemoryStorage implements Storage {
   }
 
   async deleteToken(token: string) {
+    this.writes++;
     this.rows = this.rows.filter((r) => r.token !== token);
   }
 

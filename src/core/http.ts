@@ -12,6 +12,7 @@ export type ErrorCode =
   | "invalid_poll_id"
   | "payload_too_large"
   | "rate_limited"
+  | "over_capacity"
   | "unauthorized"
   | "apns_unavailable";
 

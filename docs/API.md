@@ -107,7 +107,11 @@ The request body must be JSON and at most 32 KiB. Unknown fields are ignored.
 
 Semantics: after a `204`, the token is registered for exactly `hashes` and nothing else,
 with `platform` and `env` replaced too. The replace is atomic. Every registered row's
-`updated_at` is set to now, which resets its 60-day expiry.
+`updated_at` is set to now, which resets its 60-day expiry, with one exception (#10): a
+`PUT` that changes nothing (same hashes in any order, same `platform` and `env`) writes
+nothing while the token's rows are less than 7 days old. So a registration expires 53 to
+60 days after the device's last `PUT`, and an unchanged `PUT` still answers `204` when
+the daily write budget is spent.
 
 | Status | When |
 |---|---|
@@ -115,6 +119,7 @@ with `platform` and `env` replaced too. The replace is atomic. Every registered 
 | `400` | `invalid_json`, `invalid_token`, `invalid_platform`, `invalid_env`, `invalid_hash` or `too_many_hashes`. |
 | `413 payload_too_large` | Body over 32 KiB. |
 | `429 rate_limited` | Over the per-IP registration limit. Retry after `Retry-After` seconds. |
+| `503 over_capacity` | The relay's daily D1 write budget for registrations is spent (#10). Nothing was changed. `Retry-After` is the seconds until 00:00 UTC, when it resets. |
 
 ### `DELETE /v1/registrations` — unregister a device (from the app)
 
@@ -123,7 +128,8 @@ with `platform` and `env` replaced too. The replace is atomic. Every registered 
 ```
 
 Removes every registration for the token. Idempotent: an unknown token is also `204`.
-Errors are `400 invalid_json`, `400 invalid_token`, `413` and `429`, as for `PUT`.
+Errors are `400 invalid_json`, `400 invalid_token`, `413`, `429` and `503 over_capacity`,
+as for `PUT`. An unknown token never gets `503`.
 
 ### `POST /v1/test-push` — preview Worker only (not part of the app contract)
 
@@ -176,7 +182,8 @@ fails, the user sees the generic "New message" text. Future versions may add pay
 the app must ignore unknown ones.
 
 Tokens that APNs rejects with `410 Unregistered`, `400 BadDeviceToken` or
-`400 DeviceTokenNotForTopic` are deleted (#3). The app finds out only by re-registering,
+`400 DeviceTokenNotForTopic` are deleted (#3), if the daily write budget allows; if not,
+the next push to the token tries again (#10). The app finds out only by re-registering,
 which it does on every launch anyway.
 
 ## Limits
@@ -192,8 +199,9 @@ table in sync with both.
 | APNs requests per poll request | 50 in all (#4), the Workers Free plan's limit on outside requests per invocation. Each device's first attempt is reserved; retries share the rest, so with 40 devices up to 10 sends can retry. |
 | Poll requests per hash, per source IP | 60 per minute (#4; per IP since #9) |
 | Poll requests per source IP (ntfy server) | 600 per minute (#4) |
-| Registration calls per source IP | 10 per minute (#2; see docs/decisions.md for the CGNAT and D1-write caveats) |
-| Registration expiry | 60 days without a `PUT` (#2) |
+| Registration calls per source IP | 10 per minute (#2; see docs/decisions.md for the CGNAT caveat). An IPv6 client is counted by its /64 (#10). |
+| Registration writes per day, all clients | 50,000 estimated D1 rows written (#10), reset at 00:00 UTC. Past it, `PUT` and `DELETE` that would write answer `503 over_capacity`. |
+| Registration expiry | 60 days after the rows were last written; an unchanged `PUT` rewrites them only once they're 7 days old, so 53 to 60 days after the last `PUT` (#2, #10) |
 
 Workers Rate Limiting is per Cloudflare location and eventually consistent, so the
 limits are approximate. The IP is used only as a rate-limit key in memory. It's never
@@ -223,6 +231,7 @@ Clients branch on `error`, never on `message`.
 | `payload_too_large` | 413 | The body is over the size limit. |
 | `rate_limited` | 429 | Over a rate limit. `Retry-After` is in seconds. |
 | `unauthorized` | 401 | `POST /v1/test-push` only: missing or wrong bearer secret. |
+| `over_capacity` | 503 | The daily registration write budget is spent. `Retry-After` is the seconds until 00:00 UTC. |
 | `apns_unavailable` | 503 | `POST /v1/test-push` only: the APNs key isn't configured. |
 
 The app should retry `429` and `5xx` with backoff and treat other `4xx` as a bug.

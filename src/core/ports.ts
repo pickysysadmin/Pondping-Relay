@@ -24,8 +24,19 @@ export interface RegisteredDevice extends Device {
   verified: boolean;
 }
 
+/** One stored registration row of a token, as `registrationsOf` returns it. */
+export interface TokenRow {
+  hash: string;
+  platform: Platform;
+  env: ApnsEnv;
+  /** Unix seconds of the last write to the row. */
+  updatedAt: number;
+}
+
 /** Registration storage (D1 on Cloudflare, SQLite self-hosted). */
 export interface Storage {
+  /** Every registration row for a token, in no particular order. Empty if unknown. */
+  registrationsOf(token: string): Promise<TokenRow[]>;
   /**
    * Atomically replace the set of hashes registered for `device.token`. A token that is
    * verified keeps that on every row, old or new, as long as its `env` doesn't change.
@@ -45,6 +56,14 @@ export interface Storage {
   markVerified(device: Device): Promise<void>;
   /** Delete registrations whose `updated_at` is older than `before`. Returns rows removed. */
   deleteStale(before: number): Promise<number>;
+  /**
+   * Atomically add `rows` to the write count of UTC day `day`, but only if the total stays
+   * at or below `cap` (#10). True if it was added. Concurrent callers must not both get
+   * past the cap.
+   */
+  reserveWrites(day: number, rows: number, cap: number): Promise<boolean>;
+  /** Delete the write counts of days before `day`. */
+  deleteWriteBudgetBefore(day: number): Promise<void>;
 }
 
 export type RateLimitScope = "poll-hash" | "poll-ip" | "registration-ip";

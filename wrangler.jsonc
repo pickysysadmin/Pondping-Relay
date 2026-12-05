@@ -22,9 +22,10 @@
 		"enabled": false
 	},
 	// Daily expiry of registrations not refreshed for 60 days (#2, docs/PRIVACY.md). UTC.
+	// Just after 00:00, when D1's daily limits and the write budget reset (#10).
 	"triggers": {
 		"crons": [
-			"17 4 * * *"
+			"7 0 * * *"
 		]
 	},
 	// APNs identifiers (#3). Not secret. The .p8 key itself is the APNS_KEY secret

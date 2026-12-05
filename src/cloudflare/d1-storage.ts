@@ -1,10 +1,18 @@
 // Storage on Cloudflare D1. The SQL is plain SQLite (json_each is in SQLite's built-in
 // JSON functions), so a self-hosted SQLite implementation can reuse it as is.
 
-import type { Device, RegisteredDevice, Storage } from "../core/ports.ts";
+import type { Device, RegisteredDevice, Storage, TokenRow } from "../core/ports.ts";
 
 export class D1Storage implements Storage {
   constructor(private readonly db: D1Database) {}
+
+  async registrationsOf(token: string): Promise<TokenRow[]> {
+    const { results } = await this.db
+      .prepare("SELECT hash, platform, env, updated_at AS updatedAt FROM registrations WHERE token = ?1")
+      .bind(token)
+      .run<TokenRow>();
+    return results;
+  }
 
   async replaceRegistrations(device: Device, hashes: readonly string[], now: number): Promise<void> {
     const set = JSON.stringify(hashes);
@@ -70,5 +78,24 @@ export class D1Storage implements Storage {
       .bind(before)
       .run();
     return result.meta.changes;
+  }
+
+  async reserveWrites(day: number, rows: number, cap: number): Promise<boolean> {
+    // One statement, so concurrent reservations can't both pass the cap. When the WHERE
+    // clauses refuse, nothing is written. (The SELECT's WHERE also keeps SQLite from
+    // reading ON CONFLICT as a join constraint.)
+    const result = await this.db
+      .prepare(
+        `INSERT INTO write_budget (day, rows) SELECT ?1, ?2 WHERE ?2 <= ?3
+         ON CONFLICT (day) DO UPDATE SET rows = write_budget.rows + excluded.rows
+           WHERE write_budget.rows + excluded.rows <= ?3`,
+      )
+      .bind(day, rows, cap)
+      .run();
+    return result.meta.changes === 1;
+  }
+
+  async deleteWriteBudgetBefore(day: number): Promise<void> {
+    await this.db.prepare("DELETE FROM write_budget WHERE day < ?1").bind(day).run();
   }
 }

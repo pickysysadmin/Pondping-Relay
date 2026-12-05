@@ -70,11 +70,11 @@ the **Decisions** section of eric/Pondping#20. Anything here that departs from i
     the day's budget in under 15 minutes. The per-IP limit is approximate and per location, so it doesn't fully
     protect this. That's another reason for the move to Workers Paid
     (eric/Pondping#20, "Every message costs a request"), which includes 50M rows
-    written per month.
+    written per month. (#10 later added a global daily write budget; see there.)
 - **`devicesForHash` returns the most recently registered devices first**, so if the
   per-poll cap (#4) bites, the devices left out are the stalest. (#8 puts verified
   devices ahead of this; see there.)
-- **The expiry job runs daily at 04:17 UTC** (`triggers.crons`) and uses the controller's
+- **The expiry job runs daily at 04:17 UTC** (moved to 00:07 in #10) (`triggers.crons`) and uses the controller's
   `scheduledTime` as "now", so tests can drive it. A row exactly 60 days old is kept; one
   second older is deleted. It logs only the count of rows removed.
 - **Tests apply `migrations/` with `applyD1Migrations`** in a setup file
@@ -282,3 +282,73 @@ suppress the real ntfy server's pushes for that topic. ntfy doesn't retry a `429
   unchanged, so eric/Pondping#12 and #13 need no change.
 - **No new data.** The key combines the IP and the hash, both of which the limiter already
   saw; it stays in Workers Rate Limiting's memory and isn't logged.
+
+## #10 D1 write budget for registrations (2026-12-05)
+
+The security audit (run 1) showed that anonymous `PUT`s could use up D1's 100k rows
+written per day on the Free plan: one IP at 10 calls a minute in under half an hour, and
+more IPs faster. Cloudflare's D1 FAQ (checked 2026-12-05) says that once an account hits a
+daily limit, **every** D1 query fails until 00:00 UTC, reads included. So it would stop
+every push, not just registrations. Per-IP rate limits can't prevent that: Workers Rate
+Limiting's longest period is 60 s, and even one 200-hash `PUT` a minute per IP is over
+1M rows a day. Eric approved a global daily budget, which stores one new thing (an
+aggregate count; CLAUDE.md, principle 1), and set it to 50,000 rows a day.
+
+- **A `write_budget` table** (`migrations/0003_write_budget.sql`): one row per UTC day,
+  with an estimate of the rows registrations wrote. `PUT` and `DELETE` reserve their cost
+  before writing, in one `INSERT … ON CONFLICT DO UPDATE … WHERE` statement, so concurrent
+  callers can't both pass the cap. Past 50,000 they answer `503 over_capacity` with
+  `Retry-After` set to the seconds until 00:00 UTC. That leaves half the account's quota
+  for the poll path, the expiry job and the preview Worker, which share it. The daily job
+  deletes past days' rows. It's plain SQL behind the `Storage` port, so it carries over
+  to SQLite.
+- **The costs are measured, then padded** (`WRITE_COST`, `src/core/limits.ts`). Local D1
+  reported, for 100-row batches: insert 3 rows written per row (table, primary-key index,
+  `registrations_hash`), an `updated_at`-only upsert 1, a delete 1, a `verified` update 1,
+  and the counter's upsert 1. Deletes are charged 3 anyway, in case production counts
+  index entries for them as the pricing page describes.
+- **Writes nobody asks the budget for are paid in advance.** The expiry job and
+  `markVerified` don't check the budget. So every row a `PUT` leaves with a fresh
+  `updated_at` is charged for its later verify (1) and its expiry delete (3) as well:
+  7 for a new hash, 5 for a kept one, 3 for a removed one, plus 1 per call. The expiry job
+  on a given day deletes rows whose last write was 60 days earlier, and those writes were
+  charged then. It runs at **00:07 UTC** now (it was 04:17), so its window lines up with
+  one budget day. Expiry is at most 3/5 of what a row was charged (3 of a kept row's 5),
+  so the worst day is 50k charged plus 30k of expiry, about 80k, still under 100k. That
+  needs an attacker to max out the budget 60 days earlier and again on the day.
+- **A dead token's delete on the poll path is charged and gated** (`deleteTokenWithinBudget`,
+  `src/core/write-budget.ts`). Past the cap it's skipped: the next push to the token tries
+  again, and the expiry job removes it in the end. Otherwise someone could build up junk
+  tokens over weeks, then have polls delete them all on one day.
+- **A `DELETE` past the cap is refused too**, for the same reason: deleting a stock built
+  up over weeks could exceed the quota in one day. The app retries `5xx`. A token with no
+  rows costs nothing and is never refused.
+- **An unchanged `PUT` writes nothing** while the token's rows are less than 7 days old
+  (`REGISTRATION_REFRESH_SECONDS`): same hashes in any order, same platform and env.
+  Before, every `PUT` rewrote every row, so one IP re-sending the same 200 hashes cost
+  hundreds of rows a call. The check is one read of the token's rows (Free allows 5M
+  reads a day). The 7 days match the app's background keep-fresh
+  (`PushRegistrar.staleAfter`), and the app also doesn't re-send an unchanged set within
+  a session, so its refresh always lands on rows at least 7 days old and does write. A
+  registration now expires 53 to 60 days after the device's last `PUT` instead of exactly
+  60.
+- **The registration limiter counts an IPv6 client by its /64** (`registrationRateKey`,
+  `src/core/client-key.ts`), so one host can't get a fresh 10 calls a minute per address
+  in its own /64. IPv4, IPv4-mapped and all-zero prefixes are left as they are. The poll
+  limiters stay per address, because hosted ntfy servers can share a /64 and the poll path
+  doesn't write to D1 on its own.
+- **What the budget doesn't fix.** Someone can still spend the day's budget and lock out
+  new registrations and changes until 00:00 UTC. Existing devices keep getting pushes,
+  which is the outage the budget prevents. Proving a token belongs to a real device (App
+  Attest, or a push round-trip) would close it, but it was rejected in #8 as costly and
+  needs an app change. On Workers Paid (#7) the daily cutoff becomes a bill, so raise
+  `REGISTRATION_WRITE_BUDGET_PER_DAY` then and keep it as a cost cap.
+- **Capacity.** At 5 per kept hash, a 10-topic device costs 51 per weekly refresh, so
+  50,000 a day covers about 1,000 refreshes a day, or about 7,000 devices refreshing
+  weekly. That's well past the 750-download move to Paid.
+- **App impact: none needed.** The app already retries `5xx` with backoff
+  (`PushRegistrar.retryDelays`) and re-registers on the next launch or background refresh.
+  After its retries it shows "The relay answered 503." in Settings, which is accurate if
+  not friendly. The `Retry-After` on `503` isn't read by the app; it doesn't need to be.
+- **Not checked from here:** the account's actual plan and D1 usage, and how production
+  D1 counts deletes. The audit's owner-observed steps in #10 cover those.

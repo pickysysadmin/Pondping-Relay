@@ -1,16 +1,20 @@
 // PUT and DELETE /v1/registrations (docs/API.md), and the expiry job behind the cron
 // trigger. Plain TypeScript; storage and rate limiting come in through the context.
 
+import { registrationRateKey } from "./client-key.ts";
 import type { RelayContext, RequestContext } from "./context.ts";
 import { error, readJsonObject } from "./http.ts";
 import {
   MAX_HASHES,
   MAX_REGISTRATION_BODY_BYTES,
   RATE_LIMIT_RETRY_AFTER_SECONDS,
+  REGISTRATION_REFRESH_SECONDS,
   REGISTRATION_TTL_SECONDS,
+  WRITE_COST,
 } from "./limits.ts";
-import type { ApnsEnv, Device, Platform } from "./ports.ts";
+import type { ApnsEnv, Device, Platform, TokenRow } from "./ports.ts";
 import { isHash, isToken } from "./validation.ts";
+import { deleteTokenWithinBudget, overCapacity, reserveWrites, utcDay } from "./write-budget.ts";
 
 const PLATFORMS: readonly Platform[] = ["ios", "macos"];
 const ENVS: readonly ApnsEnv[] = ["sandbox", "production"];
@@ -46,8 +50,39 @@ export async function putRegistrations(request: Request, ctx: RequestContext): P
   }
 
   const device: Device = { token, platform: platform as Platform, env: env as ApnsEnv };
-  await ctx.storage.replaceRegistrations(device, distinct, ctx.now());
+  const now = ctx.now();
+  const existing = await ctx.storage.registrationsOf(token);
+  if (isFresh(existing, device, distinct, now)) return new Response(null, { status: 204 });
+
+  if (!(await reserveWrites(ctx, writeCost(existing, distinct)))) return overCapacity(now);
+  await ctx.storage.replaceRegistrations(device, distinct, now);
   return new Response(null, { status: 204 });
+}
+
+/**
+ * True if the token is already registered for exactly `hashes` with the same platform
+ * and env, and every row was written within REGISTRATION_REFRESH_SECONDS. Such a PUT
+ * writes nothing (#10). That includes an empty set for a token with no rows.
+ */
+function isFresh(existing: TokenRow[], device: Device, hashes: string[], now: number): boolean {
+  if (existing.length !== hashes.length) return false;
+  const wanted = new Set(hashes);
+  return existing.every(
+    (row) =>
+      wanted.has(row.hash) &&
+      row.platform === device.platform &&
+      row.env === device.env &&
+      now - row.updatedAt < REGISTRATION_REFRESH_SECONDS,
+  );
+}
+
+/** The budget charge for replacing `existing` with `hashes` (WRITE_COST, src/core/limits.ts). */
+function writeCost(existing: TokenRow[], hashes: string[]): number {
+  const had = new Set(existing.map((row) => row.hash));
+  const kept = hashes.filter((h) => had.has(h)).length;
+  const added = hashes.length - kept;
+  const removed = had.size - kept;
+  return added * WRITE_COST.newRow + kept * WRITE_COST.keptRow + removed * WRITE_COST.deletedRow;
 }
 
 export async function deleteRegistrations(
@@ -60,13 +95,20 @@ export async function deleteRegistrations(
   const token = parseToken(result.token);
   if (token instanceof Rejected) return token.response;
 
-  await ctx.storage.deleteToken(token);
+  if (!(await deleteTokenWithinBudget(ctx, token))) return overCapacity(ctx.now());
   return new Response(null, { status: 204 });
 }
 
-/** The daily expiry job. Returns how many registrations it removed. */
-export function expireStaleRegistrations(ctx: RelayContext): Promise<number> {
-  return ctx.storage.deleteStale(ctx.now() - REGISTRATION_TTL_SECONDS);
+/**
+ * The daily expiry job. Returns how many registrations it removed. It doesn't ask the
+ * write budget: every row it deletes was charged for that when it was last written (#10).
+ * It also drops the write counts of past days.
+ */
+export async function expireStaleRegistrations(ctx: RelayContext): Promise<number> {
+  const now = ctx.now();
+  const removed = await ctx.storage.deleteStale(now - REGISTRATION_TTL_SECONDS);
+  await ctx.storage.deleteWriteBudgetBefore(utcDay(now));
+  return removed;
 }
 
 /** Rate limit first (cheap, before reading the body), then read and parse the body. */
@@ -74,7 +116,7 @@ async function guardedBody(
   request: Request,
   ctx: RequestContext,
 ): Promise<Record<string, unknown> | Rejected> {
-  if (!(await ctx.rateLimiter.allow("registration-ip", ctx.clientIp))) {
+  if (!(await ctx.rateLimiter.allow("registration-ip", registrationRateKey(ctx.clientIp)))) {
     return new Rejected(
       error(429, "rate_limited", "Too many registration calls.", {
         "retry-after": String(RATE_LIMIT_RETRY_AFTER_SECONDS),

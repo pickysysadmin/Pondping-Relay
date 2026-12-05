@@ -13,12 +13,12 @@ everything the relay does see, and it's binding: code that stores or logs more i
 | ntfy message ID (`X-Poll-ID`) | ntfy | Passed through in the APNs payload so the app can fetch the message |
 | APNs device token, platform (`ios`/`macos`), APNs environment | App | Sending the push |
 | Request time | Both | Expiry (`updated_at`) |
-| Source IP address | Both (implicitly) | Rate limiting only, in memory |
+| Source IP address | Both (implicitly) | Rate limiting only, in memory (for registrations, an IPv6 address's /64) |
 | `User-Agent`, `Authorization: Bearer` from ntfy | ntfy | Ignored |
 
 ## What is stored
 
-One D1 table, `registrations`, with these columns and no others:
+Two D1 tables. `registrations` has these columns and no others:
 
 | Column | Content |
 |---|---|
@@ -29,6 +29,11 @@ One D1 table, `registrations`, with these columns and no others:
 | `updated_at` | When the device last registered (Unix time) |
 | `verified` | `1` once APNs has accepted a push to the token, else `0` (#8) |
 
+`write_budget` (#10) has one row per UTC day: the day number and an estimate of the rows
+registrations wrote to D1 that day. It holds no token, hash, IP or per-request detail,
+and the daily job deletes past days, so only today's row exists. It caps registration
+writes so a flood of them can't use up the database's daily quota and stop every push.
+
 **Not stored:** message IDs, message content, topic names, server URLs, IP addresses,
 user agents, push history or delivery counts. `verified` is a single bit, set once and
 never updated after that: it records neither when nor how often pushes were sent. It
@@ -37,11 +42,15 @@ exists so that made-up tokens can't push real devices out of the per-poll cap (#
 ## Retention
 
 - A registration that hasn't been refreshed in **60 days** is deleted by a daily
-  scheduled job (#2). The app re-registers on every launch.
+  scheduled job (#2). The app re-registers on every launch. A re-registration that
+  changes nothing refreshes the rows only once they're 7 days old (#10), so rows expire
+  53 to 60 days after the app last registered.
 - `DELETE /v1/registrations` deletes a device's rows immediately, and so does a `PUT`
-  that leaves a hash out.
+  that leaves a hash out. On a day the write budget is spent (#10), they're refused with
+  `503` and nothing changes until the app retries.
 - When APNs reports a token as invalid (`410 Unregistered`, `BadDeviceToken`,
-  `DeviceTokenNotForTopic`), its rows are deleted (#3).
+  `DeviceTokenNotForTopic`), its rows are deleted (#3). On a day the write budget is
+  spent, that waits for the next push to the token or for the 60-day expiry (#10).
 - D1 Time Travel keeps a point-in-time history of the database for 7 days on the free
   plan (30 on paid), so deleted rows can be restored from it until then.
 
