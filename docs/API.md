@@ -185,7 +185,7 @@ table in sync with both.
 |---|---|
 | Hashes per registration | 200 |
 | Registration body size | 32 KiB |
-| Devices pushed per poll request | 40, the most recently registered (#4). Devices past the cap get no push for that message. |
+| Devices pushed per poll request | 40 (#4): first devices APNs has accepted a push to before, then the most recently registered (#8). Devices past the cap get no push for that message. |
 | APNs requests per poll request | 50 in all (#4), the Workers Free plan's limit on outside requests per invocation. Each device's first attempt is reserved; retries share the rest, so with 40 devices up to 10 sends can retry. |
 | Poll requests per hash | 60 per minute (#4) |
 | Poll requests per source IP (ntfy server) | 600 per minute (#4) |

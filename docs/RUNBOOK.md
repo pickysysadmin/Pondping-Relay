@@ -19,6 +19,13 @@ Migrations run before the new code goes out, so a migration must keep working wi
 Worker version that's still live (add columns or tables, don't rename or drop them in the
 same deploy).
 
+CI migrates only the production D1. Before deploying the preview Worker, apply any new
+migrations to its database too:
+
+```sh
+npx wrangler d1 migrations apply pondping-relay-preview --env preview --remote
+```
+
 ## Secrets: what lives where
 
 | Secret | Where | Used by |

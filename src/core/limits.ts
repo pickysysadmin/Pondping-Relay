@@ -19,8 +19,9 @@ export const REGISTRATION_TTL_SECONDS = 60 * 24 * 60 * 60;
 export const APNS_REQUESTS_PER_POLL = 50;
 
 /**
- * Devices pushed per poll request: the most recently registered ones. Each gets its
- * first attempt; retries and re-signs share the APNS_REQUESTS_PER_POLL left over.
+ * Devices pushed per poll request: verified ones (APNs has accepted a push to them)
+ * first, then the most recently registered (#8). Each gets its first attempt; retries and
+ * re-signs share the APNS_REQUESTS_PER_POLL left over.
  */
 export const MAX_DEVICES_PER_POLL = 40;
 

@@ -19,14 +19,30 @@ export interface Device {
   env: ApnsEnv;
 }
 
+/** A device found by `devicesForHash`, with whether APNs has ever accepted a push to it. */
+export interface RegisteredDevice extends Device {
+  verified: boolean;
+}
+
 /** Registration storage (D1 on Cloudflare, SQLite self-hosted). */
 export interface Storage {
-  /** Atomically replace the set of hashes registered for `device.token`. */
+  /**
+   * Atomically replace the set of hashes registered for `device.token`. A token that is
+   * verified keeps that on every row, old or new, as long as its `env` doesn't change.
+   */
   replaceRegistrations(device: Device, hashes: readonly string[], now: number): Promise<void>;
   /** Remove every registration for a token. Unknown tokens are not an error. */
   deleteToken(token: string): Promise<void>;
-  /** Devices registered for a hash, at most `limit`. */
-  devicesForHash(hash: string, limit: number): Promise<Device[]>;
+  /**
+   * Devices registered for a hash, at most `limit`: verified ones first, then the most
+   * recently registered (#8).
+   */
+  devicesForHash(hash: string, limit: number): Promise<RegisteredDevice[]>;
+  /**
+   * Record that APNs accepted a push to `device.token` in `device.env`. Rows for the
+   * token in the other env, and unknown tokens, are left alone.
+   */
+  markVerified(device: Device): Promise<void>;
   /** Delete registrations whose `updated_at` is older than `before`. Returns rows removed. */
   deleteStale(before: number): Promise<number>;
 }

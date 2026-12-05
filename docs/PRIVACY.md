@@ -27,9 +27,12 @@ One D1 table, `registrations`, with these columns and no others:
 | `env` | `sandbox` or `production` |
 | `hash` | Topic hash |
 | `updated_at` | When the device last registered (Unix time) |
+| `verified` | `1` once APNs has accepted a push to the token, else `0` (#8) |
 
 **Not stored:** message IDs, message content, topic names, server URLs, IP addresses,
-user agents, push history or delivery counts.
+user agents, push history or delivery counts. `verified` is a single bit, set once and
+never updated after that: it records neither when nor how often pushes were sent. It
+exists so that made-up tokens can't push real devices out of the per-poll cap (#8).
 
 ## Retention
 

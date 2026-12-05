@@ -53,15 +53,22 @@ beforeEach(async () => {
 });
 
 describe("PUT /v1/registrations through the Worker and D1", () => {
-  it("stores exactly the given hashes, and nothing beyond the five columns", async () => {
+  it("stores exactly the given hashes, and nothing beyond the six columns", async () => {
     const response = await fetchWorker(put({ hashes: [H1, H2] }));
     expect(response.status).toBe(204);
     expect(await response.text()).toBe("");
 
+    const { results } = await env.DB.prepare("SELECT * FROM registrations").run();
+    for (const row of results) {
+      expect(Object.keys(row).sort()).toEqual(
+        ["env", "hash", "platform", "token", "updated_at", "verified"],
+      );
+      expect(row.verified).toBe(0);
+    }
+
     const stored = await rows();
     expect(stored.map((r) => r.hash)).toEqual([H1, H2]);
     for (const row of stored) {
-      expect(Object.keys(row).sort()).toEqual(["env", "hash", "platform", "token", "updated_at"]);
       expect(row).toMatchObject({ token: TOKEN, platform: "ios", env: "production" });
       expect(Math.abs(row.updated_at - Date.now() / 1000)).toBeLessThan(60);
     }
@@ -280,9 +287,86 @@ describe("D1Storage.devicesForHash", () => {
     await storage.replaceRegistrations({ token: "04".repeat(32), platform: "macos", env: "production" }, [H3], 200);
 
     expect(await storage.devicesForHash(H1, 2)).toEqual([
-      { token: tokens[2], platform: "ios", env: "sandbox" },
-      { token: tokens[1], platform: "ios", env: "sandbox" },
+      { token: tokens[2], platform: "ios", env: "sandbox", verified: false },
+      { token: tokens[1], platform: "ios", env: "sandbox", verified: false },
     ]);
     expect(await storage.devicesForHash("9".repeat(64), 40)).toEqual([]);
+  });
+});
+
+describe("D1Storage verified bit (#8)", () => {
+  const ios = (token: string, env: "sandbox" | "production" = "production") =>
+    ({ token, platform: "ios", env }) as const;
+
+  async function verifiedRows() {
+    const { results } = await env.DB.prepare(
+      "SELECT token, env, hash, verified FROM registrations ORDER BY token, hash",
+    ).run<{ token: string; env: string; hash: string; verified: number }>();
+    return results.map((r) => [r.token.slice(0, 2), r.env, r.hash.slice(0, 1), r.verified]);
+  }
+
+  it("ranks verified devices ahead of newer unverified ones", async () => {
+    const storage = new D1Storage(env.DB);
+    await storage.replaceRegistrations(ios("01".repeat(32)), [H1], 100);
+    await storage.replaceRegistrations(ios("02".repeat(32)), [H1], 200);
+    await storage.replaceRegistrations(ios("03".repeat(32)), [H1], 300);
+    await storage.markVerified(ios("01".repeat(32)));
+
+    expect((await storage.devicesForHash(H1, 2)).map((d) => [d.token.slice(0, 2), d.verified])).toEqual([
+      ["01", true],
+      ["03", false],
+    ]);
+  });
+
+  it("marks only the token's rows in the env APNs accepted", async () => {
+    const storage = new D1Storage(env.DB);
+    await storage.replaceRegistrations(ios("01".repeat(32)), [H1, H2], 100);
+    await storage.replaceRegistrations(ios("02".repeat(32)), [H1], 100);
+    await storage.markVerified(ios("01".repeat(32), "sandbox"));
+    await storage.markVerified(ios("09".repeat(32)));
+    expect((await verifiedRows()).every(([, , , v]) => v === 0)).toBe(true);
+
+    await storage.markVerified(ios("01".repeat(32)));
+    expect(await verifiedRows()).toEqual([
+      ["01", "production", "1", 1],
+      ["01", "production", "2", 1],
+      ["02", "production", "1", 0],
+    ]);
+  });
+
+  it("keeps the bit through a PUT, on old and new hashes, and refreshes updated_at", async () => {
+    const storage = new D1Storage(env.DB);
+    await storage.replaceRegistrations(ios("01".repeat(32)), [H1, H2], 100);
+    await storage.markVerified(ios("01".repeat(32)));
+    await storage.replaceRegistrations({ token: "01".repeat(32), platform: "macos", env: "production" }, [H2, H3], 500);
+
+    expect(await verifiedRows()).toEqual([
+      ["01", "production", "2", 1],
+      ["01", "production", "3", 1],
+    ]);
+    expect((await rows()).map((r) => [r.platform, r.updated_at])).toEqual([
+      ["macos", 500],
+      ["macos", 500],
+    ]);
+  });
+
+  it("clears the bit when a PUT changes the token's env", async () => {
+    const storage = new D1Storage(env.DB);
+    await storage.replaceRegistrations(ios("01".repeat(32)), [H1, H2], 100);
+    await storage.markVerified(ios("01".repeat(32)));
+    await storage.replaceRegistrations(ios("01".repeat(32), "sandbox"), [H2, H3], 500);
+
+    expect(await verifiedRows()).toEqual([
+      ["01", "sandbox", "2", 0],
+      ["01", "sandbox", "3", 0],
+    ]);
+  });
+
+  it("removes every row when a verified token PUTs an empty set", async () => {
+    const storage = new D1Storage(env.DB);
+    await storage.replaceRegistrations(ios("01".repeat(32)), [H1], 100);
+    await storage.markVerified(ios("01".repeat(32)));
+    await storage.replaceRegistrations(ios("01".repeat(32)), [], 500);
+    expect(await rows()).toEqual([]);
   });
 });

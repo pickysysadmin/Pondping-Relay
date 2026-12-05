@@ -15,6 +15,7 @@ import type {
 interface Row extends Device {
   hash: string;
   updated_at: number;
+  verified: boolean;
 }
 
 /** In-memory Storage with the same semantics as D1Storage. */
@@ -22,8 +23,16 @@ export class MemoryStorage implements Storage {
   rows: Row[] = [];
 
   async replaceRegistrations(device: Device, hashes: readonly string[], now: number) {
+    // The verified bit survives a PUT unless the env changes, as in D1Storage.
+    const verified = this.rows.some(
+      (r) => r.token === device.token && r.env === device.env && r.verified,
+    );
     this.rows = this.rows.filter((r) => r.token !== device.token);
-    for (const hash of hashes) this.rows.push({ ...device, hash, updated_at: now });
+    for (const hash of hashes) this.rows.push({ ...device, hash, updated_at: now, verified });
+  }
+
+  async markVerified(device: Device) {
+    for (const r of this.rows) if (r.token === device.token && r.env === device.env) r.verified = true;
   }
 
   async deleteToken(token: string) {
@@ -33,9 +42,9 @@ export class MemoryStorage implements Storage {
   async devicesForHash(hash: string, limit: number) {
     return this.rows
       .filter((r) => r.hash === hash)
-      .sort((a, b) => b.updated_at - a.updated_at)
+      .sort((a, b) => Number(b.verified) - Number(a.verified) || b.updated_at - a.updated_at)
       .slice(0, limit)
-      .map(({ token, platform, env }) => ({ token, platform, env }));
+      .map(({ token, platform, env, verified }) => ({ token, platform, env, verified }));
   }
 
   async deleteStale(before: number) {

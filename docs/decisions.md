@@ -72,7 +72,8 @@ the **Decisions** section of eric/Pondping#20. Anything here that departs from i
     (eric/Pondping#20, "Every message costs a request"), which includes 50M rows
     written per month.
 - **`devicesForHash` returns the most recently registered devices first**, so if the
-  per-poll cap (#4) bites, the devices left out are the stalest.
+  per-poll cap (#4) bites, the devices left out are the stalest. (#8 puts verified
+  devices ahead of this; see there.)
 - **The expiry job runs daily at 04:17 UTC** (`triggers.crons`) and uses the controller's
   `scheduledTime` as "now", so tests can drive it. A row exactly 60 days old is kept; one
   second older is deleted. It logs only the count of rows removed.
@@ -213,3 +214,44 @@ the **Decisions** section of eric/Pondping#20. Anything here that departs from i
   until the first deploy shows otherwise.
 - **The preview Worker stays a manual deploy** (`wrangler deploy --env preview`). It's
   for one-off APNs tests, and deploying it on every push would only spend requests.
+
+## #8 Junk registrations and the per-poll cap (2026-12-05)
+
+The 2026-12-05 security audit found that anyone who knows a topic hash can register 40
+made-up tokens under it. They are newer than the real devices, so the newest-first cap
+pushed only the junk. Eric approved the design below before it was built, because it
+stores one new thing (CLAUDE.md, principle 1).
+
+- **A `verified` bit per row** (`migrations/0002_verified.sql`). It's set when APNs
+  answers `200` to a push to the token in that env, from a poll or a test push.
+  `devicesForHash` orders by `verified DESC, updated_at DESC`. Made-up tokens never get a
+  `200`, so they can't rank ahead of a device that has received a push. This is the
+  relay's version of what ntfy.sh gets from Firebase: ntfy.sh sends to a Firebase
+  *topic* (`server/server_firebase.go`, `messaging.Message{Topic: ...}`). It keeps no
+  token list and has no device cap, and Firebase only takes subscriptions from real app
+  installs.
+- **A bit, not a timestamp**, so it records nothing about when or how often a device got
+  pushes (docs/PRIVACY.md).
+- **It survives re-registration.** `replaceRegistrations` is now an upsert plus a delete
+  of the hashes left out, rather than delete-all-then-insert. New hashes inherit the bit
+  from the token's other rows in the same env. A change of env clears it, because an APNs
+  token is valid in one environment only. `markVerified` matches token and env for the
+  same reason.
+- **Marking is best effort.** If the `UPDATE` fails, the push still counts as sent and the
+  next successful push tries again. Devices that are already verified skip the write, so
+  a steady-state poll adds no D1 writes.
+- **Existing rows start unverified**, so until each real device's next push the ranking is
+  the same as before. No app change is needed: the API is unchanged.
+- **Rejected alternatives.**
+  - **Oldest first.** The audit rejected it: devices re-register on every launch, so
+    planted junk would outrank them and lock out new subscribers.
+  - **A silent verification push on every registration.** It costs an APNs request per
+    PUT, wakes the app for nothing and makes registration depend on APNs.
+  - **A per-hash row limit alone.** Junk still fills the slots.
+- **No separate per-hash limit on unverified rows.** With verified devices ranked first,
+  junk can't displace them, and how many rows anyone can write is already bounded by the
+  registration rate limit (the D1-write side of that is #10).
+- **Remaining trade-off.** A brand-new device on a hash that already has 40 or more
+  verified devices waits behind them, because it can't get verified without a push. A
+  hash that large is unlikely for a self-hosted topic on the Free plan, and #7 raises the
+  cap on Workers Paid.

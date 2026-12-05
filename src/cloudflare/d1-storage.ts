@@ -1,23 +1,39 @@
 // Storage on Cloudflare D1. The SQL is plain SQLite (json_each is in SQLite's built-in
 // JSON functions), so a self-hosted SQLite implementation can reuse it as is.
 
-import type { Device, Storage } from "../core/ports.ts";
+import type { Device, RegisteredDevice, Storage } from "../core/ports.ts";
 
 export class D1Storage implements Storage {
   constructor(private readonly db: D1Database) {}
 
   async replaceRegistrations(device: Device, hashes: readonly string[], now: number): Promise<void> {
-    const statements = [this.db.prepare("DELETE FROM registrations WHERE token = ?1").bind(device.token)];
+    const set = JSON.stringify(hashes);
+    const statements = [
+      this.db
+        .prepare("DELETE FROM registrations WHERE token = ?1 AND hash NOT IN (SELECT value FROM json_each(?2))")
+        .bind(device.token, set),
+    ];
     if (hashes.length > 0) {
       // One statement for the whole set: a row per hash would hit D1's limit of 100 bound
-      // parameters per statement long before the 200-hash cap.
+      // parameters per statement long before the 200-hash cap. An upsert rather than
+      // delete-and-insert, so the token's `verified` bit survives the PUT (#8): new rows
+      // take it from the token's other rows, and a change of env clears it, because an
+      // APNs token is only valid in one environment.
       statements.push(
         this.db
           .prepare(
-            `INSERT INTO registrations (token, env, platform, hash, updated_at)
-             SELECT ?1, ?2, ?3, value, ?4 FROM json_each(?5)`,
+            `INSERT INTO registrations (token, env, platform, hash, updated_at, verified)
+             SELECT ?1, ?2, ?3, value, ?4,
+                    COALESCE((SELECT MAX(verified) FROM registrations WHERE token = ?1 AND env = ?2), 0)
+             FROM json_each(?5) WHERE true
+             ON CONFLICT (token, hash) DO UPDATE SET
+               verified   = CASE WHEN registrations.env = excluded.env
+                                 THEN registrations.verified ELSE 0 END,
+               env        = excluded.env,
+               platform   = excluded.platform,
+               updated_at = excluded.updated_at`,
           )
-          .bind(device.token, device.env, device.platform, now, JSON.stringify(hashes)),
+          .bind(device.token, device.env, device.platform, now, set),
       );
     }
     // A D1 batch runs as one transaction, so readers never see a half-replaced set.
@@ -28,16 +44,24 @@ export class D1Storage implements Storage {
     await this.db.prepare("DELETE FROM registrations WHERE token = ?1").bind(token).run();
   }
 
-  async devicesForHash(hash: string, limit: number): Promise<Device[]> {
-    // Most recently registered first, so if the cap bites, stale devices are the ones left out.
+  async devicesForHash(hash: string, limit: number): Promise<RegisteredDevice[]> {
+    // Verified first, so made-up tokens can't push real devices out of the cap (#8); then
+    // most recently registered, so if the cap still bites, stale devices are left out.
     const { results } = await this.db
       .prepare(
-        `SELECT token, platform, env FROM registrations
-         WHERE hash = ?1 ORDER BY updated_at DESC LIMIT ?2`,
+        `SELECT token, platform, env, verified FROM registrations
+         WHERE hash = ?1 ORDER BY verified DESC, updated_at DESC LIMIT ?2`,
       )
       .bind(hash, limit)
-      .run<Device>();
-    return results;
+      .run<Device & { verified: number }>();
+    return results.map((r) => ({ ...r, verified: r.verified === 1 }));
+  }
+
+  async markVerified(device: Device): Promise<void> {
+    await this.db
+      .prepare("UPDATE registrations SET verified = 1 WHERE token = ?1 AND env = ?2 AND verified = 0")
+      .bind(device.token, device.env)
+      .run();
   }
 
   async deleteStale(before: number): Promise<number> {

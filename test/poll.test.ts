@@ -71,6 +71,65 @@ describe("POST /<hash> fan-out", () => {
     for (let i = 0; i < 5; i++) expect(tokens.has(device(i).token), `oldest ${i}`).toBe(false);
   });
 
+  // The audit's reproduction (#8): 3 real devices, then 40 made-up tokens registered later.
+  it.each([
+    ["dead tokens", { kind: "invalid-token" }],
+    ["any other failure", { kind: "failed", status: 400, reason: "BadDeviceToken" }],
+  ] as const)(
+    "keeps pushing verified devices after 40 junk registrations, when APNs answers junk with %s",
+    async (_label, junkResult) => {
+      const ctx = stubContext();
+      await register(ctx, 3);
+      const real = new Set([0, 1, 2].map((i) => device(i).token));
+      expect(await fanOut(ctx, HASH, POLL_ID)).toMatchObject({ sent: 3 });
+
+      await register(ctx, MAX_DEVICES_PER_POLL, HASH, 1_000_000);
+      ctx.apns.send = async (d) => {
+        ctx.apns.sent.push([d, apnsPayload(HASH, POLL_ID)]);
+        return real.has(d.token) ? { kind: "sent" } : junkResult;
+      };
+      for (let poll = 1; poll <= 2; poll++) {
+        ctx.apns.sent = [];
+        await fanOut(ctx, HASH, POLL_ID);
+        const pushed = new Set(ctx.apns.sent.map(([d]) => d.token));
+        for (const token of real) expect(pushed.has(token), `poll ${poll}`).toBe(true);
+      }
+    },
+  );
+
+  it("verifies a token only when APNs accepts the push, and only once", async () => {
+    const ctx = stubContext();
+    await register(ctx, 2);
+    const marked: string[] = [];
+    const mark = ctx.storage.markVerified.bind(ctx.storage);
+    ctx.storage.markVerified = async (d) => {
+      marked.push(d.token);
+      await mark(d);
+    };
+
+    ctx.apns.result = { kind: "failed", status: 500 };
+    await fanOut(ctx, HASH, POLL_ID);
+    expect(marked).toEqual([]);
+    expect(ctx.storage.rows.every((r) => !r.verified)).toBe(true);
+
+    ctx.apns.result = { kind: "sent" };
+    await fanOut(ctx, HASH, POLL_ID);
+    await fanOut(ctx, HASH, POLL_ID);
+    expect(marked.sort()).toEqual([device(0).token, device(1).token]);
+    expect(ctx.storage.rows.every((r) => r.verified)).toBe(true);
+    // APNs gets the device only, not the verified bit.
+    expect(Object.keys(ctx.apns.sent[0]![0]).sort()).toEqual(["env", "platform", "token"]);
+  });
+
+  it("counts a push as sent even if marking it verified fails", async () => {
+    const ctx = stubContext();
+    await register(ctx, 1);
+    ctx.storage.markVerified = async () => {
+      throw new Error("D1 down");
+    };
+    expect(await fanOut(ctx, HASH, POLL_ID)).toMatchObject({ sent: 1, failed: 0 });
+  });
+
   it("deletes the registrations of tokens APNs reports as dead", async () => {
     const ctx = stubContext();
     await register(ctx, 2);

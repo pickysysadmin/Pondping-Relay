@@ -14,7 +14,7 @@ import {
   RATE_LIMIT_RETRY_AFTER_SECONDS,
 } from "./limits.ts";
 import { apnsPayload } from "./payload.ts";
-import type { ApnsResult, ApnsSender, Device } from "./ports.ts";
+import type { ApnsResult, ApnsSender, RegisteredDevice } from "./ports.ts";
 import { pushToDevice } from "./push.ts";
 import { isPollId } from "./validation.ts";
 
@@ -86,7 +86,7 @@ export async function fanOut(ctx: RelayContext, hash: string, pollId: string): P
 async function pushAll(
   ctx: RelayContext,
   apns: ApnsSender,
-  devices: Device[],
+  devices: RegisteredDevice[],
   payload: ReturnType<typeof apnsPayload>,
   counts: FanOutCounts,
 ): Promise<void> {
@@ -108,9 +108,9 @@ async function pushAll(
   let next = 0;
   const worker = async () => {
     while (next < devices.length) {
-      const device = devices[next++]!;
+      const { verified, ...device } = devices[next++]!;
       try {
-        tally(await pushToDevice({ ...ctx, apns }, device, payload, { mayRetry }));
+        tally(await pushToDevice({ ...ctx, apns }, device, payload, { mayRetry }, verified));
       } catch {
         // Deleting a dead token failed, or the sender threw. Count it and carry on.
         counts.failed++;
