@@ -350,5 +350,14 @@ aggregate count; CLAUDE.md, principle 1), and set it to 50,000 rows a day.
   (`PushRegistrar.retryDelays`) and re-registers on the next launch or background refresh.
   After its retries it shows "The relay answered 503." in Settings, which is accurate if
   not friendly. The `Retry-After` on `503` isn't read by the app; it doesn't need to be.
-- **Not checked from here:** the account's actual plan and D1 usage, and how production
-  D1 counts deletes. The audit's owner-observed steps in #10 cover those.
+- **Owner-observed (2026-12-05).** The account is on Free, and the dashboard shows D1 at
+  100,000 rows written and 5M rows read a day ($1.00 and $0.001 per million on Paid).
+  Cloudflare's dashboard assistant confirmed what the FAQ says: past either limit, every
+  D1 query fails, through the binding and the REST API, with "Your account has exceeded
+  D1's free tier daily row write limit…" until 00:00 UTC, and an email alert is sent.
+  Stored data is unaffected. Production's real use is tiny: `wrangler d1 info` showed 825
+  rows written and 709 read in the last 24 hours, for 2 devices with 12 rows. The
+  Worker's Metrics page has no D1 numbers; they're on the database's own page (RUNBOOK.md).
+  The IPv6 /64 check wasn't run, because Eric has no IPv6 access, so how Workers Rate
+  Limiting treats IPv6 is still unobserved. How production D1 counts deletes is also
+  unobserved; deletes stay charged 3.

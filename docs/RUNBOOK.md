@@ -151,7 +151,10 @@ Workers Paid at 750 downloads (eric/Pondping#20, "Every message costs a request"
 `503 over_capacity` once registrations have used their 50,000 estimated rows for the UTC
 day. Existing devices keep getting pushes. To see today's count:
 `npx wrangler d1 execute pondping-relay --remote --command "SELECT * FROM write_budget"`
-(day = Unix time / 86400). If legitimate traffic hits it, compare with the dashboard's
+(day = Unix time / 86400). D1's own usage isn't on the Worker's Metrics page: see
+Storage & Databases → D1 → `pondping-relay` → Metrics, or
+`npx wrangler d1 info pondping-relay` (`rows_written_24h`, `rows_read_24h`). If
+legitimate traffic hits it, compare with the dashboard's
 D1 rows written, and on Workers Paid raise `REGISTRATION_WRITE_BUDGET_PER_DAY` in
 `src/core/limits.ts`.
 
