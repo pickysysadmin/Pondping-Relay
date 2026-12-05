@@ -62,33 +62,33 @@ The overall plan lives in the **app repo**, but the relay's work lives **here**:
   `docs/notes/` are useful background, but don't change it from a relay session except
   to tick #20 or to add a finding to a later app issue.
 
-## Issues and `tea`
+## Issues and `gt`
 
 Issues are on Forgejo at `git.pickysysadmin.ca`, which is also the git remote. It isn't
-GitHub, so `gh` doesn't work. Use the `tea` CLI, which is logged in and picks the repo up
-from the remote:
+GitHub, so `gh` doesn't work. Use the `gt` CLI (gitea-cli 2.x; it replaced `tea`, which
+is gone). It's logged in and picks the repo up from the remote. Its subcommand is
+singular (`gt issue`, not `issues`); check `gt issue <sub> --help` before using a new one.
 
-- In this repo, `tea issues <n>` and `tea issues list --state all` act on
-  **Pondping-Relay**. For the app repo add `-r eric/Pondping`, e.g.
-  `tea issues 20 -r eric/Pondping`.
-- `tea issues close <n>` closes an issue. Run `tea` writes in a call of their own, not
+- In this repo, `gt issue view <n>` and `gt issue list --state all` act on
+  **Pondping-Relay**. For the app repo add `-R eric/Pondping`, e.g.
+  `gt issue view 20 -R eric/Pondping`.
+- `gt issue close <n>` closes an issue. Run `gt` writes in a call of their own, not
   chained with `git`, so the permission rule matches.
-- `tea issues create -t ... --description-file body.md` creates one. There's no `--body`
-  flag: it fails but exits 0, so check the output.
-- `tea issues <n>` renders markdown and drops images. For the raw body use the API with
-  the read-only token (never echo it):
-  `curl -s -H "Authorization: token $FORGEJO_RO_CLAUDE_TOKEN" https://git.pickysysadmin.ca/api/v1/repos/eric/Pondping/issues/20`
-- **Ticking a box in #20:** fetch the raw body as above (`.body`), change
+- `gt issue create --title ... --body-file body.md` creates one. `--dry-run` shows the
+  request without sending it.
+- `gt issue view <n>` renders markdown. For the raw body use
+  `gt issue view 20 -R eric/Pondping --json body -q .body`.
+- **Ticking a box in #20:** fetch the raw body as above, change
   `- [ ] eric/Pondping-Relay#<n>` to `- [x] eric/Pondping-Relay#<n>` and nothing else,
   write it to a scratch file, then
-  `tea issues edit 20 -r eric/Pondping --description-file <file>`. Re-read #20 afterwards
+  `gt issue edit 20 -R eric/Pondping --body-file <file>`. Re-read #20 afterwards
   to confirm only that line changed.
 
 ## Session workflow
 
 Work **one issue per session**.
 
-1. Read this file, `docs/`, the issue (`tea issues <n>`), and the **Decisions** in
+1. Read this file, `docs/`, the issue (`gt issue view <n>`), and the **Decisions** in
    eric/Pondping#20.
 2. Check that the issue's **Depends on** issues are closed. If one isn't, stop and say so.
 3. Do the work in the issue's **Scope**, and meet its **Acceptance criteria**.
@@ -98,7 +98,7 @@ Work **one issue per session**.
 6. Commit with a message that references the issue, for example
    `Scaffold the relay and API contract (#1)`, then push to `origin main`. Keep one
    commit per issue, so a bad one can be reverted on its own.
-7. Close the issue with `tea issues close <n>` and tick it in eric/Pondping#20.
+7. Close the issue with `gt issue close <n>` and tick it in eric/Pondping#20.
 
 ## Machine
 
