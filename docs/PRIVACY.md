@@ -29,10 +29,11 @@ Two D1 tables. `registrations` has these columns and no others:
 | `updated_at` | When the device last registered (Unix time) |
 | `verified` | `1` once APNs has accepted a push to the token, else `0` (#8) |
 
-`write_budget` (#10) has one row per UTC day: the day number and an estimate of the rows
-registrations wrote to D1 that day. It holds no token, hash, IP or per-request detail,
-and the daily job deletes past days, so only today's row exists. It caps registration
-writes so a flood of them can't use up the database's daily quota and stop every push.
+`write_budget` (#10) has one row per UTC day: the day number and estimates of the rows
+registrations wrote to D1 that day and, since #16, the rows they read. It holds no token,
+hash, IP or per-request detail, and the daily job deletes past days, so only today's row
+exists. It caps registration writes and reads so a flood of them can't use up the
+database's daily quotas and stop every push.
 
 **Not stored:** message IDs, message content, topic names, server URLs, IP addresses,
 user agents, push history or delivery counts. `verified` is a single bit, set once and
@@ -46,11 +47,11 @@ exists so that made-up tokens can't push real devices out of the per-poll cap (#
   changes nothing refreshes the rows only once they're 7 days old (#10), so rows expire
   53 to 60 days after the app last registered.
 - `DELETE /v1/registrations` deletes a device's rows immediately, and so does a `PUT`
-  that leaves a hash out. On a day the write budget is spent (#10), they're refused with
-  `503` and nothing changes until the app retries.
+  that leaves a hash out. On a day the write or read budget is spent (#10, #16), they're
+  refused with `503` and nothing changes until the app retries.
 - When APNs reports a token as invalid (`410 Unregistered`, `BadDeviceToken`,
-  `DeviceTokenNotForTopic`), its rows are deleted (#3). On a day the write budget is
-  spent, that waits for the next push to the token or for the 60-day expiry (#10).
+  `DeviceTokenNotForTopic`), its rows are deleted (#3). On a day the write or read budget
+  is spent, that waits for the next push to the token or for the 60-day expiry (#10, #16).
 - D1 Time Travel keeps a point-in-time history of the database for 7 days on the free
   plan (30 on paid), so deleted rows can be restored from it until then.
 

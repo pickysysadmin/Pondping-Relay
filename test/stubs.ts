@@ -5,6 +5,7 @@ import type { ApnsPayload } from "../src/core/payload.ts";
 import type {
   ApnsResult,
   ApnsSender,
+  BudgetCount,
   Device,
   RateLimiter,
   RateLimitScope,
@@ -22,26 +23,40 @@ interface Row extends Device {
 /** In-memory Storage with the same semantics as D1Storage. */
 export class MemoryStorage implements Storage {
   rows: Row[] = [];
-  /** Write count per UTC day, as in the write_budget table. */
+  /** Write count per UTC day, as in the write_budget table's `rows`. */
   budget = new Map<number, number>();
+  /** Read count per UTC day, as in the write_budget table's `reads` (#16). */
+  reads = new Map<number, number>();
   /** Calls that write registration rows: replaceRegistrations and deleteToken. */
   writes = 0;
+  /** Calls of registrationsOf: each reads the token's rows. */
+  tokenReads = 0;
 
   async registrationsOf(token: string): Promise<TokenRow[]> {
+    this.tokenReads++;
     return this.rows
       .filter((r) => r.token === token)
       .map(({ hash, platform, env, updated_at }) => ({ hash, platform, env, updatedAt: updated_at }));
   }
 
-  async reserveWrites(day: number, rows: number, cap: number) {
-    const total = (this.budget.get(day) ?? 0) + rows;
-    if (total > cap) return false;
-    this.budget.set(day, total);
+  async budgetUsed(day: number): Promise<BudgetCount> {
+    return { writes: this.budget.get(day) ?? 0, reads: this.reads.get(day) ?? 0 };
+  }
+
+  async reserveWrites(day: number, cost: BudgetCount, writeCap: number) {
+    if ((this.budget.get(day) ?? 0) + cost.writes > writeCap) return false;
+    await this.chargeBudget(day, cost);
     return true;
+  }
+
+  async chargeBudget(day: number, cost: BudgetCount) {
+    this.budget.set(day, (this.budget.get(day) ?? 0) + cost.writes);
+    this.reads.set(day, (this.reads.get(day) ?? 0) + cost.reads);
   }
 
   async deleteWriteBudgetBefore(day: number) {
     for (const d of this.budget.keys()) if (d < day) this.budget.delete(d);
+    for (const d of this.reads.keys()) if (d < day) this.reads.delete(d);
   }
 
   async replaceRegistrations(device: Device, hashes: readonly string[], now: number) {

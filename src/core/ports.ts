@@ -56,14 +56,24 @@ export interface Storage {
   markVerified(device: Device): Promise<void>;
   /** Delete registrations whose `updated_at` is older than `before`. Returns rows removed. */
   deleteStale(before: number): Promise<number>;
+  /** What UTC day `day` has used of the registration budget so far; zeros if nothing. */
+  budgetUsed(day: number): Promise<BudgetCount>;
   /**
-   * Atomically add `rows` to the write count of UTC day `day`, but only if the total stays
-   * at or below `cap` (#10). True if it was added. Concurrent callers must not both get
-   * past the cap.
+   * Atomically add `cost` to the counts of UTC day `day`, but only if the write count stays
+   * at or below `writeCap` (#10). True if it was added; if not, nothing is. Concurrent
+   * callers must not both get past the cap.
    */
-  reserveWrites(day: number, rows: number, cap: number): Promise<boolean>;
-  /** Delete the write counts of days before `day`. */
+  reserveWrites(day: number, cost: BudgetCount, writeCap: number): Promise<boolean>;
+  /** Add `cost` to the counts of UTC day `day` without a cap: for reads already done (#16). */
+  chargeBudget(day: number, cost: BudgetCount): Promise<void>;
+  /** Delete the counts of days before `day`. */
   deleteWriteBudgetBefore(day: number): Promise<void>;
+}
+
+/** Estimated D1 rows written and read by registrations (#10, #16). */
+export interface BudgetCount {
+  writes: number;
+  reads: number;
 }
 
 export type RateLimitScope = "poll-hash" | "poll-ip" | "registration-ip";

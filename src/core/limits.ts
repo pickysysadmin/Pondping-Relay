@@ -28,24 +28,43 @@ export const REGISTRATION_WRITE_BUDGET_PER_DAY = 50_000;
 
 /**
  * What a registration write is charged against the budget, in D1 rows written. Measured
- * on local D1 (2026-12-05): inserting a row writes 3 (the table, the primary-key index
- * and `registrations_hash`), updating `updated_at`, `env` or `verified` writes 1, and
+ * on local D1 (2026-12-05, after #16's index): inserting a row writes 3 (the table, the
+ * primary-key index and `registrations_hash_rank`), an upsert that sets `updated_at`
+ * writes 2 and marking a row verified writes 2 (both columns are in that index), and
  * deleting writes 1. Deletes are charged 3 in case production D1 counts index entries
  * there too. Every row a PUT leaves with a fresh `updated_at` is also charged now for
- * the writes it will cause later without a charge of its own: being marked verified (1)
+ * the writes it will cause later without a charge of its own: being marked verified (2)
  * and being deleted by the expiry job (3). So the expiry job, which never asks the budget,
  * deletes at most what was charged for it 60 days earlier (docs/decisions.md, #10).
  */
 export const WRITE_COST = {
-  /** A hash new to the token: insert 3, later verify 1, later expiry 3. */
-  newRow: 7,
-  /** A hash the token keeps: update 1, later verify 1, later expiry 3. */
-  keptRow: 5,
+  /** A hash new to the token: insert 3, later verify 2, later expiry 3. */
+  newRow: 8,
+  /** A hash the token keeps: update 2, later verify 2, later expiry 3. */
+  keptRow: 7,
   /** A row deleted now, by a PUT that leaves it out, DELETE or a dead APNs token. */
   deletedRow: 3,
   /** The budget's own counter row, written once per charged call. */
   call: 1,
 } as const;
+
+/**
+ * Estimated D1 rows read that registrations may use per UTC day, all callers together
+ * (#16). The Free plan allows 5M a day per account, and past it every D1 query fails,
+ * writes included. An unchanged PUT writes nothing, so the write budget doesn't bound it,
+ * and it reads all of the token's rows. Sized so that reads run out no sooner than the
+ * 100k requests a day do, however those requests are split between polls and
+ * registrations (docs/decisions.md, #16). Past it, PUT and DELETE answer 503 until 00:00
+ * UTC. Raise it on Workers Paid (#7).
+ */
+export const REGISTRATION_READ_BUDGET_PER_DAY = 400_000;
+
+/**
+ * Rows read by the budget check that comes before a registration read: one lookup of
+ * today's budget row (measured on local D1, 2026-12-05). A token's own rows are charged
+ * one read each on top.
+ */
+export const BUDGET_CHECK_READS = 1;
 
 /**
  * APNs requests one poll request may make in total, first attempts and retries together.

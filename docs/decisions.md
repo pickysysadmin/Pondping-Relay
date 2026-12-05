@@ -322,12 +322,13 @@ aggregate count; CLAUDE.md, principle 1), and set it to 50,000 rows a day.
   tokens over weeks, then have polls delete them all on one day.
 - **A `DELETE` past the cap is refused too**, for the same reason: deleting a stock built
   up over weeks could exceed the quota in one day. The app retries `5xx`. A token with no
-  rows costs nothing and is never refused.
+  rows costs nothing and is never refused. (Since #16 it can be refused, by the read
+  budget's check, which runs before the token's rows are read.)
 - **An unchanged `PUT` writes nothing** while the token's rows are less than 7 days old
   (`REGISTRATION_REFRESH_SECONDS`): same hashes in any order, same platform and env.
   Before, every `PUT` rewrote every row, so one IP re-sending the same 200 hashes cost
   hundreds of rows a call. The check is one read of the token's rows (Free allows 5M
-  reads a day). The 7 days match the app's background keep-fresh
+  reads a day; #16 later charged those reads to a read budget). The 7 days match the app's background keep-fresh
   (`PushRegistrar.staleAfter`), and the app also doesn't re-send an unchanged set within
   a session, so its refresh always lands on rows at least 7 days old and does write. A
   registration now expires 53 to 60 days after the device's last `PUT` instead of exactly
@@ -345,7 +346,7 @@ aggregate count; CLAUDE.md, principle 1), and set it to 50,000 rows a day.
   `REGISTRATION_WRITE_BUDGET_PER_DAY` then and keep it as a cost cap.
 - **Capacity.** At 5 per kept hash, a 10-topic device costs 51 per weekly refresh, so
   50,000 a day covers about 1,000 refreshes a day, or about 7,000 devices refreshing
-  weekly. That's well past the 750-download move to Paid.
+  weekly. That's well past the 750-download move to Paid. (#16 lowered this: see there.)
 - **App impact: none needed.** The app already retries `5xx` with backoff
   (`PushRegistrar.retryDelays`) and re-registers on the next launch or background refresh.
   After its retries it shows "The relay answered 503." in Settings, which is accurate if
@@ -361,3 +362,87 @@ aggregate count; CLAUDE.md, principle 1), and set it to 50,000 rows a day.
   The IPv6 /64 check wasn't run, because Eric has no IPv6 access, so how Workers Rate
   Limiting treats IPv6 is still unobserved. How production D1 counts deletes is also
   unobserved; deletes stay charged 3.
+
+## #16 D1 rows read: the poll index and a registration read budget (2026-12-05)
+
+Found while closing #10: the Free plan's other daily D1 limit, 5M rows read, has the same
+effect as the write limit when it runs out (every D1 query fails until 00:00 UTC, so no
+pushes), and nothing capped reads. Three paths let an anonymous caller spend far more
+reads than requests:
+
+1. **Polling a stuffed hash.** `devicesForHash` sorted every row for the hash, whatever
+   the `LIMIT`: 2,002 rows read for a 1,001-row hash (local D1). Anyone can register
+   made-up tokens under any 64-hex hash and poll it 60 times a minute per IP.
+2. **Unchanged `PUT`s.** They write nothing (#10), so the write budget never sees them,
+   but each reads all of the token's rows, up to 200. At the 100k requests a day the
+   Free plan allows, that's 20M reads.
+3. **Dead tokens on the poll path** (not in the issue; found while working on it).
+   `deleteTokenWithinBudget` read the token's rows to price the delete before asking the
+   budget. With the write budget spent the delete is refused, so the next poll read the
+   same rows again: about 7,000 rows a poll for 35 made-up 200-hash tokens.
+
+What changed:
+
+- **The poll query reads only what it returns** (`migrations/0004_read_budget.sql`).
+  `registrations_hash (hash)` is replaced by `registrations_hash_rank (hash, verified
+  DESC, updated_at DESC)`, the query's own order. Local D1: 41 rows read for `LIMIT 41`
+  on a 1,001-row hash (was 2,002), and `EXPLAIN QUERY PLAN` shows no temp B-tree. A
+  covering index (adding `token, platform, env`) read the same 41, so D1 counts table
+  rows, not index entries, here; the narrower index was kept because it makes an `env`
+  change cheaper.
+- **`WRITE_COST` re-measured** with the new index (local D1): insert 3 per row, an upsert
+  that sets `updated_at` 2 (was 1), marking verified 2 (was 1), delete 1. So a new hash is
+  charged 8 (was 7) and a kept one 7 (was 5); deletes stay 3. #10's worst day gets better:
+  expiry is at most 3/7 of what a row was charged, so 50k plus about 21k, about 71k.
+- **A registration read budget**, approved by Eric on 2026-12-05 as a new stored value
+  (CLAUDE.md, principle 1): a `reads` column in the same `write_budget` row, a count and
+  nothing else. `PUT`, `DELETE` and the poll's dead-token deletes now:
+  1. check today's row (`mayRead`, 1 read) and answer `503 over_capacity` **without
+     reading the token's rows** unless there's room for the most a call can read (200
+     rows + 1) and for the counter's own write;
+  2. read the token's rows;
+  3. charge what they read (rows + 1): in the write reservation when they write, or in a
+     separate uncapped charge when they don't (an unchanged `PUT`, or a write the write
+     budget refused). Every charge writes the counter row once, charged as `call` to the
+     write budget. A token with no rows read nothing beyond the check and isn't charged.
+  The read side is approximate, unlike the writes: callers that pass the check at the
+  same moment can each read up to 200 more. That's acceptable because each of them is
+  still charged, and the check refuses the next ones.
+- **The poll checks the budget once, not once per dead token** (`DeleteGate`), and stops
+  deleting after the first refusal. So a poll reads at most 41 rows for its devices plus
+  1 for the check, and dead-token reads are charged to the read budget like any other.
+- **Sizing: 400,000 reads a day** (`REGISTRATION_READ_BUDGET_PER_DAY`). The aim is that
+  reads run out no sooner than the 100k requests a day do, however an attacker splits
+  them between polls and registrations. Worst cases per day:
+  - polls: at most 42 uncharged reads each;
+  - registrations: the read budget, at 201 reads a request at most;
+  - the replace statements of `PUT`s that write: about 1 read per write unit charged
+    (local D1: 1,352 reads for a 200-row refresh charged 1,401), so at most about 50k;
+  - the expiry job's full scan of `updated_at` (no index): at most the table size. At 8
+    per new row the write budget allows about 6,250 new rows a day, 375k over 60 days.
+
+  With P polls and R registration reads in 100k requests, the total is at most
+  42 × (100k − R/201) + R + 50k + 375k = 4.625M + 0.79 R, which is 4.94M at R = 400k.
+  That only happens as the request quota runs out too, which is the outage already
+  accepted under "Free plan through launch". An index on `updated_at` would cut the
+  expiry scan, but would add a write to every refresh; not worth it at this size.
+- **Contract changes** (`docs/API.md`): an unchanged `PUT` now gets `503 over_capacity`
+  on a day the budget is spent (#10 kept it `204`), and so can a `DELETE` of an unknown
+  token. Both are needed: answering them requires reading the token's rows, which is the
+  read being bounded.
+- **Capacity.** Each `PUT` now writes the counter row once, even an unchanged one, so app
+  launches cost 1 write each. With a weekly refresh of a 10-topic device at 71 and about
+  3 launches a day, a device costs about 13 a day: 50,000 covers about 3,800 devices (was
+  about 7,000). Reads: an unchanged 10-topic `PUT` is charged 11, so 400,000 covers about
+  36,000 launches a day. Both are past the 750-download move to Paid, where #7 should
+  raise both budgets (reads cost $0.001 per million past 25 billion a month there).
+- **App impact: not breaking.** Pushes are unaffected. On a day the budget is spent, an
+  app launch's re-registration now gets `503` where it got `204`. The app retries `5xx`
+  and then shows "The relay answered 503." in Settings, although its registration is
+  still in place. Filed as eric/Pondping#37 so the app can say so, and honor `Retry-After`
+  instead of retrying within seconds (each retry is a request and a budget check).
+- **Measured vs inferred.** Measured on local D1 (`meta.rows_read`, vitest workers pool,
+  2026-12-05), and asserted in `test/read-budget.test.ts`: the poll reads, a refused `PUT`
+  reading exactly 1 row (the check), an unchanged 200-hash `PUT` reading 202 (check,
+  rows, charge). Inferred, not observed: that production D1 counts reads the same way,
+  and the worst-case arithmetic above.

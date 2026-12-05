@@ -112,12 +112,16 @@ async function pushAll(
     else counts.failed++;
   };
 
+  // Shared by this poll's dead-token deletes: once the budget refuses one, the rest skip
+  // the check instead of each reading the budget again (#16).
+  const deletes = { closed: false };
+
   let next = 0;
   const worker = async () => {
     while (next < devices.length) {
       const { verified, ...device } = devices[next++]!;
       try {
-        tally(await pushToDevice({ ...ctx, apns }, device, payload, { mayRetry }, verified));
+        tally(await pushToDevice({ ...ctx, apns }, device, payload, { mayRetry }, verified, deletes));
       } catch {
         // Deleting a dead token failed, or the sender threw. Count it and carry on.
         counts.failed++;

@@ -7,6 +7,7 @@ import worker from "../src/index.ts";
 import { D1Storage } from "../src/cloudflare/d1-storage.ts";
 import { registrationRateKey } from "../src/core/client-key.ts";
 import {
+  BUDGET_CHECK_READS,
   REGISTRATION_REFRESH_SECONDS,
   REGISTRATION_WRITE_BUDGET_PER_DAY,
   WRITE_COST,
@@ -43,12 +44,13 @@ describe("PUT skips writes when nothing changed", () => {
   it("writes nothing for the same set, platform and env within the refresh interval", async () => {
     const ctx = stubContext();
     expect((await route(put(), ctx)).status).toBe(204);
-    const charged = ctx.storage.budget.get(TODAY);
+    const charged = ctx.storage.budget.get(TODAY)!;
 
     // Order and duplicates don't make it a change.
     expect((await route(put({ hashes: [H2, H1, H1] }), ctx)).status).toBe(204);
     expect(ctx.storage.writes).toBe(1);
-    expect(ctx.storage.budget.get(TODAY)).toBe(charged);
+    // Only the budget counter is written, to charge the rows read (#16).
+    expect(ctx.storage.budget.get(TODAY)).toBe(charged + WRITE_COST.call);
   });
 
   it("refreshes the rows once the oldest is REGISTRATION_REFRESH_SECONDS old", async () => {
@@ -124,24 +126,33 @@ describe("the daily write budget", () => {
     expect((await route(put(), ctx)).status).toBe(204);
   });
 
-  it("refuses a DELETE past the cap and keeps the rows; an unknown token costs nothing", async () => {
+  it("refuses a DELETE past the cap and keeps the rows", async () => {
     const ctx = stubContext();
     await route(put(), ctx);
-    ctx.storage.budget.set(TODAY, CAP);
+    ctx.storage.budget.set(TODAY, CAP - WRITE_COST.call); // room for the counter, not the delete
 
     const refused = await route(registration("DELETE", { token: TOKEN }), ctx);
     expect(refused.status).toBe(503);
     expect(ctx.storage.rows).toHaveLength(2);
-
-    const unknown = await route(registration("DELETE", { token: "cd".repeat(32) }), ctx);
-    expect(unknown.status).toBe(204);
+    // The rows it read are still charged (#16).
+    expect(ctx.storage.budget.get(TODAY)).toBe(CAP);
   });
 
-  it("still answers an unchanged PUT when the budget is spent", async () => {
+  it("answers an unknown token's DELETE without charging it, while the budget has room", async () => {
+    const ctx = stubContext();
+    expect((await route(registration("DELETE", { token: "cd".repeat(32) }), ctx)).status).toBe(204);
+    expect(ctx.storage.budget.size).toBe(0);
+  });
+
+  it("refuses even an unchanged PUT, without reading the token's rows, once the budget is spent (#16)", async () => {
     const ctx = stubContext();
     await route(put(), ctx);
     ctx.storage.budget.set(TODAY, CAP);
-    expect((await route(put(), ctx)).status).toBe(204);
+    const before = ctx.storage.tokenReads;
+    const response = await route(put(), ctx);
+    expect(response.status).toBe(503);
+    expect(await response.json()).toMatchObject({ error: "over_capacity" });
+    expect(ctx.storage.tokenReads).toBe(before);
   });
 
   it("skips a dead token's delete past the cap, and charges it within", async () => {
@@ -179,28 +190,39 @@ describe("D1Storage write budget", () => {
   });
 
   async function budgetRows() {
-    const { results } = await env.DB.prepare("SELECT day, rows FROM write_budget ORDER BY day").run();
+    const { results } = await env.DB.prepare("SELECT day, rows, reads FROM write_budget ORDER BY day").run();
     return results;
   }
 
+  const cost = (writes: number, reads = 0) => ({ writes, reads });
+
   it("adds up to the cap, refuses past it without writing, and keeps days apart", async () => {
     const s = storage();
-    expect(await s.reserveWrites(1, 60, 100)).toBe(true);
-    expect(await s.reserveWrites(1, 40, 100)).toBe(true);
-    expect(await s.reserveWrites(1, 1, 100)).toBe(false);
-    expect(await s.reserveWrites(2, 101, 100)).toBe(false);
-    expect(await s.reserveWrites(2, 5, 100)).toBe(true);
+    expect(await s.reserveWrites(1, cost(60, 7), 100)).toBe(true);
+    expect(await s.reserveWrites(1, cost(40, 3), 100)).toBe(true);
+    expect(await s.reserveWrites(1, cost(1, 1000), 100)).toBe(false);
+    expect(await s.reserveWrites(2, cost(101), 100)).toBe(false);
+    expect(await s.reserveWrites(2, cost(5, 2), 100)).toBe(true);
     expect(await budgetRows()).toEqual([
-      { day: 1, rows: 100 },
-      { day: 2, rows: 5 },
+      { day: 1, rows: 100, reads: 10 },
+      { day: 2, rows: 5, reads: 2 },
     ]);
+  });
+
+  it("charges without a cap, and reports what a day has used", async () => {
+    const s = storage();
+    expect(await s.budgetUsed(1)).toEqual({ writes: 0, reads: 0 });
+    await s.chargeBudget(1, cost(1, 201));
+    await s.reserveWrites(1, cost(99), 100);
+    await s.chargeBudget(1, cost(1, 5)); // past the write cap: charged anyway
+    expect(await s.budgetUsed(1)).toEqual({ writes: 101, reads: 206 });
   });
 
   it("deletes past days only", async () => {
     const s = storage();
-    for (const day of [1, 2, 3]) await s.reserveWrites(day, 1, 100);
+    for (const day of [1, 2, 3]) await s.reserveWrites(day, cost(1), 100);
     await s.deleteWriteBudgetBefore(3);
-    expect(await budgetRows()).toEqual([{ day: 3, rows: 1 }]);
+    expect(await budgetRows()).toEqual([{ day: 3, rows: 1, reads: 0 }]);
   });
 
   it("returns a token's rows from registrationsOf", async () => {
@@ -221,13 +243,18 @@ describe("D1Storage write budget", () => {
     };
     expect((await fetchWorker(put(), "198.51.100.201")).status).toBe(204);
     const day = utcDay(Math.floor(Date.now() / 1000));
-    expect(await budgetRows()).toEqual([{ day, rows: 2 * WRITE_COST.newRow + WRITE_COST.call }]);
+    const first = 2 * WRITE_COST.newRow + WRITE_COST.call;
+    expect(await budgetRows()).toEqual([{ day, rows: first, reads: BUDGET_CHECK_READS }]);
 
     const earlier = Math.floor(Date.now() / 1000) - 3600;
     await env.DB.prepare("UPDATE registrations SET updated_at = ?1").bind(earlier).run();
     expect((await fetchWorker(put(), "198.51.100.202")).status).toBe(204);
     const { results } = await env.DB.prepare("SELECT DISTINCT updated_at FROM registrations").run();
     expect(results).toEqual([{ updated_at: earlier }]);
+    // The unchanged PUT is charged its reads: the check and the token's 2 rows (#16).
+    expect(await budgetRows()).toEqual([
+      { day, rows: first + WRITE_COST.call, reads: 2 * BUDGET_CHECK_READS + 2 },
+    ]);
 
     await env.DB.prepare("UPDATE write_budget SET rows = ?1").bind(CAP).run();
     const refused = await fetchWorker(put({ hashes: [H3] }), "198.51.100.203");
@@ -237,14 +264,14 @@ describe("D1Storage write budget", () => {
 
   it("through the cron: drops past days' counts", async () => {
     const s = storage();
-    await s.reserveWrites(TODAY - 1, 9, 100);
-    await s.reserveWrites(TODAY, 3, 100);
+    await s.reserveWrites(TODAY - 1, cost(9), 100);
+    await s.reserveWrites(TODAY, cost(3), 100);
     await worker.scheduled(
       createScheduledController({ scheduledTime: NOW * 1000, cron: "7 0 * * *" }),
       env,
       createExecutionContext(),
     );
-    expect(await budgetRows()).toEqual([{ day: TODAY, rows: 3 }]);
+    expect(await budgetRows()).toEqual([{ day: TODAY, rows: 3, reads: 0 }]);
   });
 });
 

@@ -14,7 +14,15 @@ import {
 } from "./limits.ts";
 import type { ApnsEnv, Device, Platform, TokenRow } from "./ports.ts";
 import { isHash, isToken } from "./validation.ts";
-import { deleteTokenWithinBudget, overCapacity, reserveWrites, utcDay } from "./write-budget.ts";
+import {
+  chargeReads,
+  deleteTokenWithinBudget,
+  mayRead,
+  overCapacity,
+  readsFor,
+  reserveWrites,
+  utcDay,
+} from "./write-budget.ts";
 
 const PLATFORMS: readonly Platform[] = ["ios", "macos"];
 const ENVS: readonly ApnsEnv[] = ["sandbox", "production"];
@@ -51,10 +59,23 @@ export async function putRegistrations(request: Request, ctx: RequestContext): P
 
   const device: Device = { token, platform: platform as Platform, env: env as ApnsEnv };
   const now = ctx.now();
+  // Check the read budget before reading the token's rows, so a refused PUT reads none of
+  // them (#16). Then charge what was read, even for an unchanged PUT that writes nothing:
+  // otherwise re-sending the same set would read rows without limit.
+  if (!(await mayRead(ctx))) return overCapacity(now);
   const existing = await ctx.storage.registrationsOf(token);
-  if (isFresh(existing, device, distinct, now)) return new Response(null, { status: 204 });
+  const reads = readsFor(existing.length);
 
-  if (!(await reserveWrites(ctx, writeCost(existing, distinct)))) return overCapacity(now);
+  if (isFresh(existing, device, distinct, now)) {
+    // A token with no rows read nothing beyond the check, so there's nothing to charge.
+    if (existing.length > 0) await chargeReads(ctx, reads);
+    return new Response(null, { status: 204 });
+  }
+
+  if (!(await reserveWrites(ctx, writeCost(existing, distinct), reads))) {
+    if (existing.length > 0) await chargeReads(ctx, reads);
+    return overCapacity(now);
+  }
   await ctx.storage.replaceRegistrations(device, distinct, now);
   return new Response(null, { status: 204 });
 }

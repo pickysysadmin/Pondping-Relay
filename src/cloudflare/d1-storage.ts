@@ -1,7 +1,7 @@
 // Storage on Cloudflare D1. The SQL is plain SQLite (json_each is in SQLite's built-in
 // JSON functions), so a self-hosted SQLite implementation can reuse it as is.
 
-import type { Device, RegisteredDevice, Storage, TokenRow } from "../core/ports.ts";
+import type { BudgetCount, Device, RegisteredDevice, Storage, TokenRow } from "../core/ports.ts";
 
 export class D1Storage implements Storage {
   constructor(private readonly db: D1Database) {}
@@ -55,6 +55,8 @@ export class D1Storage implements Storage {
   async devicesForHash(hash: string, limit: number): Promise<RegisteredDevice[]> {
     // Verified first, so made-up tokens can't push real devices out of the cap (#8); then
     // most recently registered, so if the cap still bites, stale devices are left out.
+    // `registrations_hash_rank` is in this order, so SQLite reads only the rows it returns
+    // rather than every row for the hash (#16).
     const { results } = await this.db
       .prepare(
         `SELECT token, platform, env, verified FROM registrations
@@ -80,19 +82,39 @@ export class D1Storage implements Storage {
     return result.meta.changes;
   }
 
-  async reserveWrites(day: number, rows: number, cap: number): Promise<boolean> {
+  async budgetUsed(day: number): Promise<BudgetCount> {
+    const row = await this.db
+      .prepare("SELECT rows AS writes, reads FROM write_budget WHERE day = ?1")
+      .bind(day)
+      .first<BudgetCount>();
+    return row ?? { writes: 0, reads: 0 };
+  }
+
+  async reserveWrites(day: number, cost: BudgetCount, writeCap: number): Promise<boolean> {
     // One statement, so concurrent reservations can't both pass the cap. When the WHERE
     // clauses refuse, nothing is written. (The SELECT's WHERE also keeps SQLite from
     // reading ON CONFLICT as a join constraint.)
     const result = await this.db
       .prepare(
-        `INSERT INTO write_budget (day, rows) SELECT ?1, ?2 WHERE ?2 <= ?3
-         ON CONFLICT (day) DO UPDATE SET rows = write_budget.rows + excluded.rows
-           WHERE write_budget.rows + excluded.rows <= ?3`,
+        `INSERT INTO write_budget (day, rows, reads) SELECT ?1, ?2, ?3 WHERE ?2 <= ?4
+         ON CONFLICT (day) DO UPDATE SET rows  = write_budget.rows + excluded.rows,
+                                         reads = write_budget.reads + excluded.reads
+           WHERE write_budget.rows + excluded.rows <= ?4`,
       )
-      .bind(day, rows, cap)
+      .bind(day, cost.writes, cost.reads, writeCap)
       .run();
     return result.meta.changes === 1;
+  }
+
+  async chargeBudget(day: number, cost: BudgetCount): Promise<void> {
+    await this.db
+      .prepare(
+        `INSERT INTO write_budget (day, rows, reads) VALUES (?1, ?2, ?3)
+         ON CONFLICT (day) DO UPDATE SET rows  = write_budget.rows + excluded.rows,
+                                         reads = write_budget.reads + excluded.reads`,
+      )
+      .bind(day, cost.writes, cost.reads)
+      .run();
   }
 
   async deleteWriteBudgetBefore(day: number): Promise<void> {

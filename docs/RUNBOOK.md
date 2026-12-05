@@ -145,18 +145,19 @@ Workers Paid at 750 downloads (eric/Pondping#20, "Every message costs a request"
 | CPU time | 10 ms per request | The request fails |
 | Subrequests (APNs) | 50 per invocation | Covered by the push budget in `src/core/limits.ts` |
 | D1 rows written | 100,000 per day | **Every** D1 query fails until the reset, reads too, so no pushes. Registrations are capped at 50,000 a day to prevent it (#10) |
-| D1 rows read | 5 million per day | Every D1 query fails until the reset |
+| D1 rows read | 5 million per day | Every D1 query fails until the reset, writes too. Registrations are capped at 400,000 reads a day, and a poll reads at most about 41 rows (#16) |
 
-**Registration write budget (#10).** `PUT`/`DELETE /v1/registrations` answer
-`503 over_capacity` once registrations have used their 50,000 estimated rows for the UTC
-day. Existing devices keep getting pushes. To see today's count:
+**Registration budget (#10, #16).** `PUT`/`DELETE /v1/registrations` answer
+`503 over_capacity` once registrations have used their 50,000 estimated rows written or
+400,000 rows read for the UTC day. Existing devices keep getting pushes. To see today's
+counts (`rows` is writes, `reads` is reads):
 `npx wrangler d1 execute pondping-relay --remote --command "SELECT * FROM write_budget"`
 (day = Unix time / 86400). D1's own usage isn't on the Worker's Metrics page: see
 Storage & Databases → D1 → `pondping-relay` → Metrics, or
 `npx wrangler d1 info pondping-relay` (`rows_written_24h`, `rows_read_24h`). If
 legitimate traffic hits it, compare with the dashboard's
-D1 rows written, and on Workers Paid raise `REGISTRATION_WRITE_BUDGET_PER_DAY` in
-`src/core/limits.ts`.
+D1 rows written and read, and on Workers Paid raise `REGISTRATION_WRITE_BUDGET_PER_DAY`
+and `REGISTRATION_READ_BUDGET_PER_DAY` in `src/core/limits.ts`.
 
 ntfy sends one request per message on every topic of every server pointed at the relay,
 whether or not a Pondping device subscribes, and rejected requests (429) still count.
@@ -168,7 +169,7 @@ climb toward 100k a day means it's time to upgrade.
 1. Dashboard → Workers & Pages → Plans → Workers Paid.
 2. Set a spending limit / billing notification so a runaway server can't run up a bill.
 3. Raise the per-message push limits (eric/Pondping-Relay#7), and the registration
-   write budget (#10).
+   write and read budgets (#10, #16).
 
 Paid includes 10 million requests a month, then $0.30 per million, and 30 s of CPU per
 request. The Error 1027 cutoff no longer applies.
