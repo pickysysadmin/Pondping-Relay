@@ -279,13 +279,20 @@ describe("POST /<hash> unknown hash", () => {
 });
 
 describe("POST /<hash> rate limiting", () => {
-  it("checks the IP, then the hash, before anything else", async () => {
+  it("checks the IP, then the (IP, hash) pair, before any push", async () => {
     const ctx = stubContext();
     await route(pollRequest(), ctx);
     expect(ctx.rateLimiter.calls).toEqual([
       ["poll-ip", "192.0.2.1"],
-      ["poll-hash", HASH],
+      ["poll-hash", `192.0.2.1 ${HASH}`],
     ]);
+  });
+
+  it("uses up no hash budget on a request with a bad X-Poll-ID (#9)", async () => {
+    const ctx = stubContext();
+    const response = await route(pollRequest(HASH, { headers: { "x-poll-id": "bad" } }), ctx);
+    expect(response.status).toBe(400);
+    expect(ctx.rateLimiter.calls).toEqual([["poll-ip", "192.0.2.1"]]);
   });
 
   it("answers 429 with Retry-After and does no work when over a limit", async () => {
@@ -299,21 +306,58 @@ describe("POST /<hash> rate limiting", () => {
     expect(ctx.deferred).toHaveLength(0);
   });
 
-  it("applies the per-hash limit through the Worker, whether or not the hash is registered", async () => {
+  async function workerPoll(hash: string, ip: string, pollId = POLL_ID): Promise<number> {
+    const response = await exports.default.fetch(
+      pollRequest(hash, { headers: { "x-poll-id": pollId, "cf-connecting-ip": ip } }),
+    );
+    await response.body?.cancel();
+    return response.status;
+  }
+
+  it("applies the per-(IP, hash) limit through the Worker, whether or not the hash is registered", async () => {
     const hash = "c".repeat(64);
     const statuses: number[] = [];
-    // A new IP every time, so only the hash limit (60 per minute) can trip.
-    for (let i = 0; i < 62; i++) {
-      const response = await exports.default.fetch(
-        pollRequest(hash, {
-          headers: { "x-poll-id": POLL_ID, "cf-connecting-ip": `203.0.113.${i}` },
-        }),
-      );
-      statuses.push(response.status);
-      await response.body?.cancel();
-    }
+    // One IP, well under its own 600 per minute, so only the hash limit (60) can trip.
+    for (let i = 0; i < 62; i++) statuses.push(await workerPoll(hash, "203.0.113.1"));
     expect(statuses.slice(0, 60).every((s) => s === 200)).toBe(true);
     expect(statuses.at(-1)).toBe(429);
+    // The same IP still has a budget for other hashes.
+    expect(await workerPoll("e".repeat(64), "203.0.113.1")).toBe(200);
+  });
+
+  it("doesn't let one caller use up another caller's budget for a hash (#9)", async () => {
+    const hash = "d".repeat(64);
+    // The attacker sends invalid polls, then valid ones, until its own budget is gone.
+    for (let i = 0; i < 60; i++) expect(await workerPoll(hash, "203.0.113.9", "bad")).toBe(400);
+    for (let i = 0; i < 60; i++) expect(await workerPoll(hash, "203.0.113.9")).toBe(200);
+    expect(await workerPoll(hash, "203.0.113.9")).toBe(429);
+    // The real ntfy server, on another IP, is unaffected.
+    expect(await workerPoll(hash, "198.51.100.7")).toBe(200);
+  });
+
+  it("still pushes for the real server while another caller is over the limit (#9)", async () => {
+    const ctx = stubContext();
+    await register(ctx, 1);
+    const counts = new Map<string, number>();
+    ctx.rateLimiter.allow = async (scope, key) => {
+      const id = `${scope}|${key}`;
+      counts.set(id, (counts.get(id) ?? 0) + 1);
+      return counts.get(id)! <= (scope === "poll-hash" ? 60 : 600);
+    };
+    const from = (ip: string, pollId = POLL_ID) => {
+      ctx.clientIp = ip;
+      return route(pollRequest(HASH, { headers: { "x-poll-id": pollId } }), ctx);
+    };
+
+    for (let i = 0; i < 60; i++) expect((await from("203.0.113.9", "bad")).status).toBe(400);
+    for (let i = 0; i < 60; i++) await from("203.0.113.9");
+    expect((await from("203.0.113.9")).status).toBe(429);
+    await ctx.settle();
+    const before = ctx.apns.sent.length;
+
+    expect((await from("198.51.100.7")).status).toBe(200);
+    await ctx.settle();
+    expect(ctx.apns.sent.length - before).toBe(1);
   });
 });
 

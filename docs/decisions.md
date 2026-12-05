@@ -255,3 +255,30 @@ stores one new thing (CLAUDE.md, principle 1).
   verified devices waits behind them, because it can't get verified without a push. A
   hash that large is unlikely for a self-hosted topic on the Free plan, and #7 raises the
   cap on Workers Paid.
+
+## #9 Per-hash poll limit keyed on the caller (2026-12-05)
+
+The security audit (run 1) showed that anyone who knows a topic hash could use up its
+shared 60-per-minute budget, even with requests rejected for a bad `X-Poll-ID`, and so
+suppress the real ntfy server's pushes for that topic. ntfy doesn't retry a `429`.
+
+- **The poll-hash limit is keyed on `"<client IP> <hash>"`**, not the hash alone. One
+  caller can't use up another's budget. The thresholds are unchanged (60 per minute per
+  (IP, hash), 600 per minute per IP), and so is the binding (`POLL_HASH_LIMITER`): only
+  its key changed. This supersedes the per-hash part of #4's limits above.
+- **`X-Poll-ID` is checked between the two limits.** The per-IP limit still comes first,
+  so a flood of invalid requests is capped per caller, but a request answered `400` uses
+  up no hash budget. Every pre-response step is still the same for every hash, so there's
+  still no timing oracle.
+- **Trade-off: the per-topic spam cap is looser.** Someone using many IPs can now trigger
+  up to 60 "New message" alerts per minute per IP on a hash they know, where before the
+  topic as a whole was capped at 60. Spam from people who know a hash was already
+  accepted (docs/PRIVACY.md, "Spam"); suppressing the real server's pushes wasn't. There
+  is still no `(hash, poll_id)` dedupe, so a replayed poll re-alerts the devices; that's
+  ntfy's own behaviour too.
+- **The durable fix is #6**: once the relay can authenticate the upstream ntfy server, a
+  shared per-hash budget can apply to authenticated callers only.
+- **No client impact.** Only ntfy calls `POST /<hash>`; the app's registration API is
+  unchanged, so eric/Pondping#12 and #13 need no change.
+- **No new data.** The key combines the IP and the hash, both of which the limiter already
+  saw; it stays in Workers Rate Limiting's memory and isn't logged.

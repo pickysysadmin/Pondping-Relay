@@ -2,7 +2,7 @@
 // web-standard APIs only (CLAUDE.md, "Portable").
 //
 // The response must not reveal whether a hash has devices, not even through its timing,
-// so everything before the response is the same for every hash: both rate limits and
+// so everything before the response is the same for every hash: the rate limits and
 // the X-Poll-ID check. The device lookup and the pushes run after it, in `ctx.defer`.
 
 import type { RelayContext, RequestContext } from "./context.ts";
@@ -22,25 +22,32 @@ export async function poll(request: Request, ctx: RequestContext): Promise<Respo
   // The router only matches "/" + 64 lowercase hex characters.
   const hash = new URL(request.url).pathname.slice(1);
 
-  // Per IP first, so a flooding server is turned away before it uses up a hash's limit.
-  // The hash limit is checked for unknown hashes too, so a 429 says nothing either.
-  if (
-    !(await ctx.rateLimiter.allow("poll-ip", ctx.clientIp)) ||
-    !(await ctx.rateLimiter.allow("poll-hash", hash))
-  ) {
-    return error(429, "rate_limited", "Too many poll requests.", {
-      "retry-after": String(RATE_LIMIT_RETRY_AFTER_SECONDS),
-    });
-  }
+  // Per IP first, so a flooding caller is turned away before anything else.
+  if (!(await ctx.rateLimiter.allow("poll-ip", ctx.clientIp))) return rateLimited();
 
+  // Validate before the hash limit, so a rejected request uses up no hash budget.
   const pollId = request.headers.get("x-poll-id");
   if (pollId === null || !isPollId(pollId)) {
     return error(400, "invalid_poll_id", "X-Poll-ID must be 12 [A-Za-z0-9] characters.");
   }
 
+  // The hash limit is keyed on (caller IP, hash), not the hash alone: nothing
+  // authenticates the ntfy server yet (#6), so a shared per-hash budget would let anyone
+  // who knows a hash use it up and suppress the real server's pushes (#9). It's checked
+  // for unknown hashes too, so a 429 says nothing about registration.
+  if (!(await ctx.rateLimiter.allow("poll-hash", `${ctx.clientIp} ${hash}`))) {
+    return rateLimited();
+  }
+
   // The body and any other headers are ignored (ntfy sends none today, and may add some).
   ctx.defer(fanOut(ctx, hash, pollId));
   return json({ status: "ok" });
+}
+
+function rateLimited(): Response {
+  return error(429, "rate_limited", "Too many poll requests.", {
+    "retry-after": String(RATE_LIMIT_RETRY_AFTER_SECONDS),
+  });
 }
 
 export interface FanOutCounts {

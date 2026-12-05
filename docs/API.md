@@ -68,9 +68,12 @@ Responses:
 |---|---|
 | `200` | Accepted. The same for a hash with no registered devices, so the response doesn't reveal whether a hash is registered. Pushes go out after the response, so a `200` doesn't mean a push was delivered. |
 | `400 invalid_poll_id` | `X-Poll-ID` is missing or malformed. |
-| `429 rate_limited` | Over the per-IP or per-hash limit, with `Retry-After: 60`. ntfy logs 429 with a hint about rate limits. |
+| `429 rate_limited` | Over the per-IP limit or the per-(IP, hash) limit, with `Retry-After: 60`. ntfy logs 429 with a hint about rate limits. |
 
-The checks run in this order: the per-IP limit, the per-hash limit, then `X-Poll-ID`.
+The checks run in this order: the per-IP limit, then `X-Poll-ID`, then the per-(IP, hash)
+limit, so a request rejected with `400` uses up no hash budget. The hash limit is keyed on
+the caller's IP and the hash together, so nobody else who knows a hash can use up the
+ntfy server's budget for it (#9).
 None of them depends on whether the hash is registered, and the device lookup runs only
 after the response is sent. So neither the status nor the response time tells a caller
 whether a hash has devices (no timing oracle).
@@ -187,7 +190,7 @@ table in sync with both.
 | Registration body size | 32 KiB |
 | Devices pushed per poll request | 40 (#4): first devices APNs has accepted a push to before, then the most recently registered (#8). Devices past the cap get no push for that message. |
 | APNs requests per poll request | 50 in all (#4), the Workers Free plan's limit on outside requests per invocation. Each device's first attempt is reserved; retries share the rest, so with 40 devices up to 10 sends can retry. |
-| Poll requests per hash | 60 per minute (#4) |
+| Poll requests per hash, per source IP | 60 per minute (#4; per IP since #9) |
 | Poll requests per source IP (ntfy server) | 600 per minute (#4) |
 | Registration calls per source IP | 10 per minute (#2; see docs/decisions.md for the CGNAT and D1-write caveats) |
 | Registration expiry | 60 days without a `PUT` (#2) |

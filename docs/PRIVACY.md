@@ -82,5 +82,6 @@ without the relay.
   long random topic names.
 - **Timing.** The relay, Cloudflare and Apple learn when messages are sent on a topic.
 - **Spam.** Someone who knows a hash can POST to it and trigger "New message" pushes
-  (rate limited). The app fetches the ID from the real server, finds nothing, and keeps
-  the generic text.
+  (rate limited per source IP). The app fetches the ID from the real server, finds
+  nothing, and keeps the generic text. Their requests don't use up the real ntfy server's
+  budget, so they can't stop its pushes.

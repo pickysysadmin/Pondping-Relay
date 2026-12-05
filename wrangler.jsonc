@@ -48,7 +48,7 @@
 	// must match. Period must be 10 or 60 seconds.
 	// namespace_id is an arbitrary positive integer, unique per account.
 	"ratelimits": [
-		// POST /:hash, keyed by topic hash.
+		// POST /:hash, keyed by the caller's IP and the topic hash together (#9).
 		{
 			"name": "POLL_HASH_LIMITER",
 			"namespace_id": "1001",
