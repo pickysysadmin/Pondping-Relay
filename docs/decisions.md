@@ -112,7 +112,7 @@ the **Decisions** section of eric/Pondping#20. Anything here that departs from i
   `wrangler dev`.
 - **The preview Worker** (`env.preview`, `pondping-relay-preview.pickysysadmin.ca`) has
   its own D1 and rate-limit namespaces (2001–2003) and no cron (`triggers` is inherited,
-  so it sets `crons: []`). It's kept off `*.workers.dev`
+  so it sets `crons: []`; reversed in #14, it now runs the expiry). It's kept off `*.workers.dev`
   like production, so it shares production's routing and TLS setup.
 - **`POST /v1/test-push`** is the integration test, instead of a script, because the
   push has to leave from a deployed Worker. It exists only when `TEST_PUSH_SECRET` is
@@ -520,3 +520,28 @@ or annoy APNs.
 - **Budget:** the delete is priced on the rows it will remove, and the read is charged
   for all the token's rows it read. If every row is newer than the cutoff, nothing is
   deleted and only the read is charged.
+
+## #14 Preview environment (2026-12-06)
+
+Hardening from the security audit (run 1). It affects only the preview Worker.
+
+- **No second APNs key for preview** (Eric's call). Preview keeps using the production
+  key. A separate key would let a preview leak be revoked without touching production,
+  but Apple allows two APNs keys per team, and rotation (RUNBOOK.md) uses the second
+  slot to switch keys without an outage. Giving it to preview would mean every rotation
+  revokes production's key first, or borrows preview's slot. A Sandbox-only preview key
+  wouldn't help either: TestFlight builds use production APNs. So a leaked preview
+  `APNS_KEY` or `TEST_PUSH_SECRET` is handled like a production leak (RUNBOOK.md).
+- **`TEST_PUSH_SECRET` stays unthrottled; its strength is the control.** RUNBOOK.md now
+  requires `openssl rand -hex 32`. A limiter on the route was the option, and it was
+  left out: 256 random bits can't be guessed at any rate, and a rejected request costs
+  the same request budget whether it gets `401` or `429`, so a limiter would protect
+  nothing.
+- **Preview runs the expiry cron**, by inheriting the top-level `triggers` instead of
+  setting `crons: []`. Its rows hold real device tokens from testing, so they should
+  expire like production's (docs/PRIVACY.md). That uses a second of the Workers Free
+  plan's 5 cron triggers per account (Workers limits page, checked 2026-12-06), and
+  costs one invocation a day. Chosen over a documented manual purge, which relies on
+  someone remembering it. RUNBOOK.md still has the manual purge for emptying preview
+  early. No code changed, so no test was added: it's the same `scheduled` handler
+  production runs, already covered.

@@ -85,7 +85,7 @@ pushes are tested from the preview Worker below.
 ### The preview Worker and test pushes
 
 `pondping-relay-preview` (`env.preview` in `wrangler.jsonc`) is a second Worker on
-`https://pondping-relay-preview.pickysysadmin.ca`, with its own D1 and no cron. It's the
+`https://pondping-relay-preview.pickysysadmin.ca`, with its own D1 and the same daily expiry cron. It's the
 only Worker with `TEST_PUSH_SECRET`, which turns on `POST /v1/test-push` (docs/API.md).
 
 One-time setup, after creating the APNs key in the Developer portal (Keys → APNs,

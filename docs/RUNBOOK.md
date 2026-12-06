@@ -37,6 +37,15 @@ npx wrangler d1 migrations apply pondping-relay-preview --env preview --remote
 
 APNs credentials never go into Forgejo. Production never gets `TEST_PUSH_SECRET`.
 
+**`TEST_PUSH_SECRET` must be 256-bit random**, made with `openssl rand -hex 32` (README,
+"test pushes"), never a password you pick. `POST /v1/test-push` has no rate limit or
+lockout, so the secret's length is the only thing that stops guessing. If it may have
+leaked, put a new one the same way; nothing else uses it.
+
+**Preview and production share one APNs key** (decisions.md, #14). A leaked preview
+`APNS_KEY` or `TEST_PUSH_SECRET` is treated like a leaked production key: revoke and
+rotate (below).
+
 ### The Cloudflare API token
 
 Dashboard → My Profile → API Tokens → Create Token → "Edit Cloudflare Workers" template,
@@ -75,6 +84,18 @@ the Forgejo runner or anything else in the homelab until it's added to the local
 homelab ntfy server pointed at the relay needs that entry too. Until then, test with
 `curl --doh-url https://cloudflare-dns.com/dns-query …`. The deploy's health check
 already resolves that way.
+
+## The preview Worker's data
+
+The preview Worker runs the same daily expiry cron as production, so its registrations
+are deleted 60 days after their last refresh. The cron only takes effect when the
+preview is deployed (`npx wrangler deploy --env preview`); CI doesn't deploy it. To
+empty its database sooner, for example after a round of testing:
+
+```sh
+npx wrangler d1 execute pondping-relay-preview --env preview --remote \
+  --command "DELETE FROM registrations"
+```
 
 ## Rolling back a deploy
 

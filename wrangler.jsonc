@@ -81,15 +81,12 @@
 	// deployed Worker (#3), since `wrangler dev` can't reach APNs (workerd 4841). Deploy
 	// with `npx wrangler deploy --env preview`. Bindings and vars aren't inherited from
 	// the top level, so they're repeated here, with its own database and limiter
-	// namespaces. No cron. Only this Worker gets the TEST_PUSH_SECRET secret.
+	// namespaces. It inherits the top-level `triggers`, so the 60-day expiry runs here too
+	// (#14). Only this Worker gets the TEST_PUSH_SECRET secret.
 	"env": {
 		"preview": {
 			"workers_dev": false,
 			"preview_urls": false,
-			// `triggers` is inherited from the top level, so switch the expiry cron off here.
-			"triggers": {
-				"crons": []
-			},
 			"routes": [
 				{
 					"pattern": "pondping-relay-preview.pickysysadmin.ca",
