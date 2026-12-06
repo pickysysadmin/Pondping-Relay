@@ -131,6 +131,12 @@ request headers, including the caller's IP (`CF-Connecting-IP`), so don't use th
 format or save tail output to a file. The relay's own `console.log` lines contain only
 counts and outcomes, never tokens, hashes or IPs.
 
+A poll logs `poll: devices=… sent=… failed=… invalid=… notForTopic=… held=…`. Lines
+with `sent=0` and `held` equal to `devices` mean every push got `400
+DeviceTokenNotForTopic`: `APNS_TOPIC` in `wrangler.jsonc` doesn't match the app's bundle
+ID (`ca.pickysysadmin.Pondping`). The relay keeps those registrations rather than
+deleting them (#13), so fixing the var and redeploying is enough.
+
 Request counts and errors over time are in the dashboard: Workers & Pages →
 `pondping-relay` → Metrics. Those are aggregate and fine to look at.
 

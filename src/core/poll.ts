@@ -15,8 +15,9 @@ import {
 } from "./limits.ts";
 import { apnsPayload } from "./payload.ts";
 import type { ApnsResult, ApnsSender, RegisteredDevice } from "./ports.ts";
-import { pushToDevice } from "./push.ts";
+import { isTopicMismatch, pushToDevice } from "./push.ts";
 import { isPollId } from "./validation.ts";
+import { deleteTokenWithinBudget } from "./write-budget.ts";
 
 export async function poll(request: Request, ctx: RequestContext): Promise<Response> {
   // The router only matches "/" + 64 lowercase hex characters.
@@ -56,7 +57,15 @@ export interface FanOutCounts {
   capped: boolean;
   sent: number;
   failed: number;
+  /** Dead-token answers, including `notForTopic`. */
   invalid: number;
+  /** Of `invalid`, 400 DeviceTokenNotForTopic answers (#13). */
+  notForTopic: number;
+  /**
+   * Of `notForTopic`, those whose registrations were kept because no send in the
+   * fan-out got through, which is what a wrong APNS_TOPIC looks like (#13).
+   */
+  held: number;
 }
 
 /**
@@ -65,7 +74,18 @@ export interface FanOutCounts {
  * (docs/PRIVACY.md, "Logging").
  */
 export async function fanOut(ctx: RelayContext, hash: string, pollId: string): Promise<FanOutCounts> {
-  const counts: FanOutCounts = { devices: 0, capped: false, sent: 0, failed: 0, invalid: 0 };
+  const counts: FanOutCounts = {
+    devices: 0,
+    capped: false,
+    sent: 0,
+    failed: 0,
+    invalid: 0,
+    notForTopic: 0,
+    held: 0,
+  };
+  // Before the lookup: a dead token's rows written after this are a re-registration
+  // that APNs hasn't judged, so they stay (#13).
+  const readAt = ctx.now();
   try {
     const found = await ctx.storage.devicesForHash(hash, MAX_DEVICES_PER_POLL + 1);
     const devices = found.slice(0, MAX_DEVICES_PER_POLL);
@@ -77,7 +97,7 @@ export async function fanOut(ctx: RelayContext, hash: string, pollId: string): P
       console.log(`poll: devices=${counts.devices} apns=unavailable`);
       return counts;
     }
-    if (apns) await pushAll(ctx, apns, devices, apnsPayload(hash, pollId), counts);
+    if (apns) await pushAll(ctx, apns, devices, apnsPayload(hash, pollId), counts, readAt);
   } catch (e) {
     // The error's name only: a message could quote a query or a token.
     console.log(`poll: error=${e instanceof Error ? e.name : "unknown"}`);
@@ -85,7 +105,8 @@ export async function fanOut(ctx: RelayContext, hash: string, pollId: string): P
   }
   console.log(
     `poll: devices=${counts.devices} capped=${counts.capped} sent=${counts.sent} ` +
-      `failed=${counts.failed} invalid=${counts.invalid}`,
+      `failed=${counts.failed} invalid=${counts.invalid} notForTopic=${counts.notForTopic} ` +
+      `held=${counts.held}`,
   );
   return counts;
 }
@@ -96,6 +117,7 @@ async function pushAll(
   devices: RegisteredDevice[],
   payload: ReturnType<typeof apnsPayload>,
   counts: FanOutCounts,
+  readAt: number,
 ): Promise<void> {
   // Every device's first attempt is reserved up front; retries and re-signs take what's
   // left, first come first served.
@@ -106,10 +128,16 @@ async function pushAll(
     return true;
   };
 
-  const tally = (result: ApnsResult) => {
+  // DeviceTokenNotForTopic tokens, deleted after the fan-out only if something was sent.
+  const mismatched: string[] = [];
+  const tally = (token: string, result: ApnsResult) => {
     if (result.kind === "sent") counts.sent++;
     else if (result.kind === "invalid-token") counts.invalid++;
     else counts.failed++;
+    if (isTopicMismatch(result)) {
+      counts.notForTopic++;
+      mismatched.push(token);
+    }
   };
 
   // Shared by this poll's dead-token deletes: once the budget refuses one, the rest skip
@@ -121,7 +149,8 @@ async function pushAll(
     while (next < devices.length) {
       const { verified, ...device } = devices[next++]!;
       try {
-        tally(await pushToDevice({ ...ctx, apns }, device, payload, { mayRetry }, verified, deletes));
+        const options = { mayRetry, verified, gate: deletes, notAfter: readAt };
+        tally(device.token, await pushToDevice({ ...ctx, apns }, device, payload, options));
       } catch {
         // Deleting a dead token failed, or the sender threw. Count it and carry on.
         counts.failed++;
@@ -129,4 +158,21 @@ async function pushAll(
     }
   };
   await Promise.all(Array.from({ length: Math.min(APNS_CONCURRENCY, devices.length) }, worker));
+
+  // A wrong APNS_TOPIC (say, after a bundle-ID change) makes every send answer
+  // DeviceTokenNotForTopic, and deleting on that would wipe every registration a poll
+  // touches. So those tokens go only if another send in this fan-out got through,
+  // which proves the topic is right (#13). Otherwise they wait for a poll that does, or
+  // for the expiry job.
+  if (counts.sent === 0) {
+    counts.held = mismatched.length;
+    return;
+  }
+  for (const token of mismatched) {
+    try {
+      await deleteTokenWithinBudget(ctx, token, deletes, readAt);
+    } catch {
+      // Already counted as invalid; the next poll tries again.
+    }
+  }
 }

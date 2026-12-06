@@ -42,8 +42,12 @@ export interface Storage {
    * verified keeps that on every row, old or new, as long as its `env` doesn't change.
    */
   replaceRegistrations(device: Device, hashes: readonly string[], now: number): Promise<void>;
-  /** Remove every registration for a token. Unknown tokens are not an error. */
-  deleteToken(token: string): Promise<void>;
+  /**
+   * Remove every registration for a token. Unknown tokens are not an error. With
+   * `notAfter` (Unix seconds), only rows whose `updated_at` is at or before it: a
+   * compare-and-delete, so a re-registration written after that time survives (#13).
+   */
+  deleteToken(token: string, notAfter?: number): Promise<void>;
   /**
    * Devices registered for a hash, at most `limit`: verified ones first, then the most
    * recently registered (#8).
@@ -86,8 +90,11 @@ export interface RateLimiter {
 
 export type ApnsResult =
   | { kind: "sent" }
-  /** 410 Unregistered, 400 BadDeviceToken or DeviceTokenNotForTopic: drop the token. */
-  | { kind: "invalid-token" }
+  /**
+   * 410 (any reason), 400 BadDeviceToken or DeviceTokenNotForTopic: drop the token.
+   * `reason` is APNs' error reason, if it sent one.
+   */
+  | { kind: "invalid-token"; reason?: string | undefined }
   /**
    * Anything else, after at most one retry on 429/5xx. `status` is 0 for a network
    * error; `reason` is APNs' error reason, if it sent one.

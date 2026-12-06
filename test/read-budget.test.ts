@@ -276,4 +276,16 @@ describe("dead tokens on the poll path", () => {
     expect(ctx.storage.reads.get(TODAY)).toBe(3 * (BUDGET_CHECK_READS + 4));
     expect(ctx.storage.budget.get(TODAY)).toBe(3 * (4 * WRITE_COST.deletedRow + WRITE_COST.call));
   });
+
+  // #13: rows rewritten after the poll's read survive, and only the older ones are priced.
+  it("deletes and charges only the rows no newer than the poll's read", async () => {
+    const ctx = stubContext();
+    junk(ctx, 1, 4);
+    ctx.storage.rows[0]!.updated_at = NOW + 1; // one row re-registered mid-poll
+    ctx.apns.result = { kind: "invalid-token" };
+    await fanOut(ctx, H1, "abcdefghijkl");
+    expect(ctx.storage.rows).toHaveLength(1);
+    expect(ctx.storage.reads.get(TODAY)).toBe(BUDGET_CHECK_READS + 4);
+    expect(ctx.storage.budget.get(TODAY)).toBe(3 * WRITE_COST.deletedRow + WRITE_COST.call);
+  });
 });

@@ -51,21 +51,43 @@ export async function signApnsJwt(
 /**
  * Holds one signed token and re-signs it after JWT_REFRESH_SECONDS, or on demand when
  * APNs answers 403 ExpiredProviderToken. Keep one instance per isolate (module scope).
+ *
+ * Signing is single-flight (#13): concurrent callers that find no usable token share one
+ * sign, and `invalidate` drops a token only if it is still the current one. So when a
+ * fan-out's senders all get ExpiredProviderToken for the same token, they cause one new
+ * token between them, not one each; Apple answers `TooManyProviderTokenUpdates` to
+ * providers that update their token too often.
  */
 export class ApnsTokenCache {
   #key: Promise<CryptoKey> | undefined;
   #token: { jwt: string; issuedAt: number } | undefined;
+  #signing: Promise<string> | undefined;
 
   constructor(
     private readonly credentials: ApnsCredentials,
     private readonly now: () => number,
   ) {}
 
-  async token(): Promise<string> {
+  token(): Promise<string> {
     const now = this.now();
     if (this.#token && now - this.#token.issuedAt < JWT_REFRESH_SECONDS) {
-      return this.#token.jwt;
+      return Promise.resolve(this.#token.jwt);
     }
+    this.#signing ??= this.#sign(now).finally(() => {
+      this.#signing = undefined;
+    });
+    return this.#signing;
+  }
+
+  /**
+   * Forget `jwt` because APNs rejected it, so the next call signs a new one. A no-op if
+   * the cache has already moved on to another token: another sender got there first.
+   */
+  invalidate(jwt: string): void {
+    if (this.#token?.jwt === jwt) this.#token = undefined;
+  }
+
+  async #sign(now: number): Promise<string> {
     this.#key ??= importApnsKey(this.credentials.privateKeyPem);
     let key: CryptoKey;
     try {
@@ -77,11 +99,6 @@ export class ApnsTokenCache {
     const jwt = await signApnsJwt(key, this.credentials.keyId, this.credentials.teamId, now);
     this.#token = { jwt, issuedAt: now };
     return jwt;
-  }
-
-  /** Forget the token, so the next call signs a new one. */
-  invalidate(): void {
-    this.#token = undefined;
   }
 }
 

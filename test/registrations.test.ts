@@ -296,6 +296,31 @@ describe("D1Storage.devicesForHash", () => {
   });
 });
 
+// #13: the poll path deletes a dead token's rows only if they're no newer than its read.
+describe("Storage.deleteToken compare-and-delete", () => {
+  it.each([
+    ["D1Storage", () => new D1Storage(env.DB)],
+    ["MemoryStorage", () => stubContext().storage],
+  ] as const)("%s keeps rows written after notAfter", async (_name, make) => {
+    const storage = make();
+    const other = "cd".repeat(32);
+    const ios = (token: string) => ({ token, platform: "ios", env: "production" }) as const;
+    await storage.replaceRegistrations(ios(TOKEN), [H1, H2], 100);
+    await storage.replaceRegistrations(ios(other), [H1], 100);
+    await storage.replaceRegistrations(ios(TOKEN), [H1, H3], 200); // H1 and H3 now at 200
+
+    await storage.deleteToken(TOKEN, 150);
+    expect((await storage.registrationsOf(TOKEN)).map((r) => r.hash).sort()).toEqual([H1, H3]);
+
+    await storage.deleteToken(TOKEN, 200); // at notAfter counts as not newer
+    expect(await storage.registrationsOf(TOKEN)).toEqual([]);
+    expect(await storage.registrationsOf(other)).toHaveLength(1);
+
+    await storage.deleteToken(other);
+    expect(await storage.registrationsOf(other)).toEqual([]);
+  });
+});
+
 describe("D1Storage verified bit (#8)", () => {
   const ios = (token: string, env: "sandbox" | "production" = "production") =>
     ({ token, platform: "ios", env }) as const;

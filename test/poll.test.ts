@@ -140,6 +140,66 @@ describe("POST /<hash> fan-out", () => {
     expect(ctx.storage.rows).toHaveLength(0);
   });
 
+  // #13: a wrong APNS_TOPIC makes every send answer DeviceTokenNotForTopic.
+  it("keeps every registration when all sends say DeviceTokenNotForTopic", async () => {
+    const ctx = stubContext();
+    await register(ctx, 3);
+    ctx.apns.result = { kind: "invalid-token", reason: "DeviceTokenNotForTopic" };
+    const log = vi.spyOn(console, "log").mockImplementation(() => {});
+    try {
+      const counts = await fanOut(ctx, HASH, POLL_ID);
+      expect(counts).toMatchObject({ sent: 0, invalid: 3, notForTopic: 3, held: 3 });
+      expect(ctx.storage.rows).toHaveLength(3);
+      expect(ctx.storage.writes).toBe(3); // the registrations only
+      expect(log.mock.calls.map((a) => a.join(" "))).toEqual([
+        "poll: devices=3 capped=false sent=0 failed=0 invalid=3 notForTopic=3 held=3",
+      ]);
+    } finally {
+      log.mockRestore();
+    }
+  });
+
+  it("deletes DeviceTokenNotForTopic tokens when another send in the fan-out got through", async () => {
+    const ctx = stubContext();
+    await register(ctx, 3);
+    const foreign = device(2).token;
+    ctx.apns.send = async (d) =>
+      d.token === foreign
+        ? { kind: "invalid-token", reason: "DeviceTokenNotForTopic" }
+        : { kind: "sent" };
+
+    const counts = await fanOut(ctx, HASH, POLL_ID);
+    expect(counts).toMatchObject({ sent: 2, invalid: 1, notForTopic: 1, held: 0 });
+    expect(ctx.storage.rows.map((r) => r.token).sort()).toEqual([device(0).token, device(1).token]);
+  });
+
+  it("deletes other dead tokens even when nothing was sent", async () => {
+    const ctx = stubContext();
+    await register(ctx, 2);
+    ctx.apns.result = { kind: "invalid-token", reason: "BadDeviceToken" };
+    expect(await fanOut(ctx, HASH, POLL_ID)).toMatchObject({ invalid: 2, held: 0 });
+    expect(ctx.storage.rows).toHaveLength(0);
+  });
+
+  // #13: the device was read at the poll's start; a PUT that lands while APNs answers
+  // (here, a switch to the sandbox env) is a registration APNs hasn't judged.
+  it("keeps a re-registration written after the poll read the device", async () => {
+    let now = 1_800_000_000;
+    const ctx = { ...stubContext(), now: () => now };
+    await register(ctx, 1, HASH);
+    await ctx.storage.replaceRegistrations(device(0), [HASH, OTHER_HASH], 1_000);
+    ctx.apns.send = async (d) => {
+      now += 1;
+      await ctx.storage.replaceRegistrations({ ...d, env: "sandbox" }, [HASH], now);
+      return { kind: "invalid-token", reason: "BadDeviceToken" };
+    };
+
+    expect(await fanOut(ctx, HASH, POLL_ID)).toMatchObject({ invalid: 1 });
+    expect(ctx.storage.rows).toEqual([
+      expect.objectContaining({ token: device(0).token, hash: HASH, env: "sandbox" }),
+    ]);
+  });
+
   it("keeps going when one device's push throws", async () => {
     const ctx = stubContext();
     await register(ctx, 3);
@@ -163,7 +223,7 @@ describe("POST /<hash> fan-out", () => {
       await fanOut(ctx, HASH, POLL_ID);
       const lines = log.mock.calls.map((args) => args.join(" "));
       expect(lines).toEqual([
-        "poll: devices=2 capped=false sent=2 failed=0 invalid=0",
+        "poll: devices=2 capped=false sent=2 failed=0 invalid=0 notForTopic=0 held=0",
         "poll: error=Error",
       ]);
     } finally {

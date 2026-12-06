@@ -24,7 +24,11 @@ export interface FetchApnsSenderOptions {
   sleep?: (ms: number) => Promise<void>;
 }
 
-/** Reasons that mean the token will never work again, so its registrations go. */
+/**
+ * 400 reasons that mean the token will never work again. DeviceTokenNotForTopic is also
+ * what every send gets when APNS_TOPIC is wrong, so callers hold those deletes back
+ * unless something else got through (#13, src/core/poll.ts).
+ */
 const DEAD_TOKEN_REASONS = new Set(["BadDeviceToken", "DeviceTokenNotForTopic"]);
 
 type Outcome =
@@ -55,10 +59,11 @@ export class FetchApnsSender implements ApnsSender {
     let retried = false;
     let resigned = false;
     for (;;) {
-      const outcome = await this.#attempt(device, body);
+      const { outcome, jwt } = await this.#attempt(device, body);
       if (outcome.kind === "expired-jwt" && !resigned && mayRetry()) {
         resigned = true;
-        this.#tokens.invalidate();
+        // Only the token APNs rejected: if another send already replaced it, use that.
+        this.#tokens.invalidate(jwt);
         continue;
       }
       if (outcome.kind === "retryable" && !retried && mayRetry()) {
@@ -73,7 +78,8 @@ export class FetchApnsSender implements ApnsSender {
     }
   }
 
-  async #attempt(device: Device, body: string): Promise<Outcome> {
+  /** One request. Also returns the JWT it used, so a rejection invalidates only that. */
+  async #attempt(device: Device, body: string): Promise<{ outcome: Outcome; jwt: string }> {
     const jwt = await this.#tokens.token();
     const request = new Request(`${APNS_HOSTS[device.env]}/3/device/${device.token}`, {
       method: "POST",
@@ -92,20 +98,20 @@ export class FetchApnsSender implements ApnsSender {
     try {
       response = await this.#options.fetch(request);
     } catch {
-      return { kind: "retryable", status: 0, reason: "NetworkError" };
+      return { outcome: { kind: "retryable", status: 0, reason: "NetworkError" }, jwt };
     }
     if (response.status === 200) {
       await response.body?.cancel();
-      return { kind: "sent" };
+      return { outcome: { kind: "sent" }, jwt };
     }
     const reason = await errorReason(response);
-    return classify(response.status, reason);
+    return { outcome: classify(response.status, reason), jwt };
   }
 }
 
 export function classify(status: number, reason: string | undefined): Outcome {
   if (status === 410 || (status === 400 && reason && DEAD_TOKEN_REASONS.has(reason))) {
-    return { kind: "invalid-token" };
+    return reason === undefined ? { kind: "invalid-token" } : { kind: "invalid-token", reason };
   }
   if (status === 403 && reason === "ExpiredProviderToken") {
     return { kind: "expired-jwt", status, reason };

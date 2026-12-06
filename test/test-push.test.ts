@@ -89,6 +89,23 @@ describe("POST /v1/test-push", () => {
     expect(ctx.storage.rows).toHaveLength(0);
   });
 
+  // #13: one send can't tell a foreign token from a wrong APNS_TOPIC.
+  it("keeps registrations on DeviceTokenNotForTopic", async () => {
+    const ctx = context();
+    const token = TOKEN.toLowerCase();
+    await ctx.storage.replaceRegistrations(
+      { token, platform: "ios", env: "sandbox" },
+      ["d".repeat(64)],
+      0,
+    );
+    ctx.apns.result = { kind: "invalid-token", reason: "DeviceTokenNotForTopic" };
+    const response = await route(request({ token: TOKEN, env: "sandbox" }), ctx);
+    expect(await response.json()).toEqual({
+      result: { kind: "invalid-token", reason: "DeviceTokenNotForTopic" },
+    });
+    expect(ctx.storage.rows).toHaveLength(1);
+  });
+
   it("keeps registrations when a send just fails", async () => {
     const ctx = context();
     const token = TOKEN.toLowerCase();

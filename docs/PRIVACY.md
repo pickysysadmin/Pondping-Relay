@@ -52,6 +52,7 @@ exists so that made-up tokens can't push real devices out of the per-poll cap (#
 - When APNs reports a token as invalid (`410 Unregistered`, `BadDeviceToken`,
   `DeviceTokenNotForTopic`), its rows are deleted (#3). On a day the write or read budget
   is spent, that waits for the next push to the token or for the 60-day expiry (#10, #16).
+  So does a `DeviceTokenNotForTopic` token in a poll where no push was accepted (#13).
 - D1 Time Travel keeps a point-in-time history of the database for 7 days on the free
   plan (30 on paid), so deleted rows can be restored from it until then.
 
@@ -59,9 +60,9 @@ exists so that made-up tokens can't push real devices out of the per-poll cap (#
 
 - The relay's own logs contain **counts and status codes only**: never a hash, token,
   message ID or IP address. A poll request logs one line such as
-  `poll: devices=2 capped=false sent=2 failed=0 invalid=0`, and an error logs only its
-  type (`poll: error=Error`), because an error message could quote a query or a token
-  (#4). A request that fails because the rate limiter or D1 threw logs
+  `poll: devices=2 capped=false sent=2 failed=0 invalid=0 notForTopic=0 held=0`, and an
+  error logs only its type (`poll: error=Error`), because an error message could quote a
+  query or a token (#4). A request that fails because the rate limiter or D1 threw logs
   `route: error=<type>` the same way, and one refused for lack of a client IP logs
   `route: error=missing-client-ip` (#12).
 - **Workers Logs is turned off** (`observability.enabled: false` in `wrangler.jsonc`),

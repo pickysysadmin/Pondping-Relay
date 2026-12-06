@@ -86,8 +86,43 @@ describe("ApnsTokenCache", () => {
     const { pem } = await testKey();
     const cache = new ApnsTokenCache({ keyId: KEY_ID, teamId: TEAM_ID, privateKeyPem: pem }, () => NOW);
     const first = await cache.token();
-    cache.invalidate();
+    cache.invalidate(first);
     expect(await cache.token()).not.toBe(first); // ECDSA signatures are randomized
+  });
+
+  // #13: up to APNS_CONCURRENCY senders can ask at once.
+  it("signs once for concurrent callers", async () => {
+    const { pem } = await testKey();
+    const cache = new ApnsTokenCache({ keyId: KEY_ID, teamId: TEAM_ID, privateKeyPem: pem }, () => NOW);
+    const tokens = await Promise.all(Array.from({ length: 6 }, () => cache.token()));
+    expect(new Set(tokens).size).toBe(1);
+
+    cache.invalidate(tokens[0]!);
+    const again = await Promise.all(Array.from({ length: 6 }, () => cache.token()));
+    expect(new Set(again).size).toBe(1);
+    expect(again[0]).not.toBe(tokens[0]);
+  });
+
+  it("ignores invalidate() for a token it has already replaced", async () => {
+    const { pem } = await testKey();
+    const cache = new ApnsTokenCache({ keyId: KEY_ID, teamId: TEAM_ID, privateKeyPem: pem }, () => NOW);
+    const first = await cache.token();
+    cache.invalidate(first);
+    const second = await cache.token();
+    cache.invalidate(first); // a slower sender reporting the same rejection
+    expect(await cache.token()).toBe(second);
+  });
+
+  it("doesn't cache a failed sign", async () => {
+    const { pem } = await testKey();
+    let bad = true;
+    const cache = new ApnsTokenCache(
+      { keyId: KEY_ID, teamId: TEAM_ID, get privateKeyPem() { return bad ? "not a key" : pem; } },
+      () => NOW,
+    );
+    await expect(cache.token()).rejects.toThrow();
+    bad = false;
+    expect(await cache.token()).toMatch(/^[\w-]+\.[\w-]+\.[\w-]+$/);
   });
 });
 
@@ -153,7 +188,7 @@ describe("FetchApnsSender", () => {
     [400, "DeviceTokenNotForTopic"],
   ])("reports %i %s as an invalid token, without retrying", async (status, r) => {
     const { sender: s, requests } = await sender([reason(status, r)]);
-    expect(await s.send(device("sandbox"), PAYLOAD)).toEqual({ kind: "invalid-token" });
+    expect(await s.send(device("sandbox"), PAYLOAD)).toEqual({ kind: "invalid-token", reason: r });
     expect(requests).toHaveLength(1);
   });
 
@@ -203,6 +238,32 @@ describe("FetchApnsSender", () => {
     expect(requests[1]!.headers.get("authorization")).not.toBe(
       requests[0]!.headers.get("authorization"),
     );
+  });
+
+  // #13: a fan-out's senders all hit the expired token at once; one re-sign serves them all.
+  it("re-signs once when concurrent sends all get ExpiredProviderToken", async () => {
+    const { pem } = await testKey();
+    const seen: string[] = [];
+    let first: string | undefined;
+    const s = new FetchApnsSender({
+      credentials: { keyId: KEY_ID, teamId: TEAM_ID, privateKeyPem: pem },
+      topic: TOPIC,
+      now: () => NOW,
+      sleep: async () => {},
+      fetch: async (request) => {
+        const auth = request.headers.get("authorization")!;
+        seen.push(auth);
+        first ??= auth;
+        return auth === first ? reason(403, "ExpiredProviderToken") : ok();
+      },
+    });
+
+    const results = await Promise.all(
+      Array.from({ length: 6 }, () => s.send(device("production"), PAYLOAD)),
+    );
+    expect(results.every((r) => r.kind === "sent")).toBe(true);
+    expect(seen).toHaveLength(12);
+    expect(new Set(seen).size).toBe(2); // the expired token and one replacement
   });
 
   it("fails other 403s, such as a wrong key, without retrying", async () => {

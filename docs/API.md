@@ -148,8 +148,10 @@ Authorization: Bearer <TEST_PUSH_SECRET>
 ```
 
 `hash` and `poll_id` default to placeholders the app won't match, so it shows the generic
-text. The answer is `200` with `{"result": …}`: `{"kind":"sent"}`, `{"kind":"invalid-token"}`
-(the token's registrations are deleted, as for a real push), or
+text. The answer is `200` with `{"result": …}`: `{"kind":"sent"}`,
+`{"kind":"invalid-token","reason":"<APNs reason>"}` (the token's registrations are
+deleted, as for a real push, except on `DeviceTokenNotForTopic`: one push can't tell a
+foreign token from a wrong `APNS_TOPIC`), or
 `{"kind":"failed","status":…,"reason":"<APNs reason>"}`. Errors: `401 unauthorized`,
 `503 apns_unavailable` (no APNs key), and the `400`s of `PUT /v1/registrations`.
 
@@ -187,8 +189,12 @@ the app must ignore unknown ones.
 
 Tokens that APNs rejects with `410 Unregistered`, `400 BadDeviceToken` or
 `400 DeviceTokenNotForTopic` are deleted (#3), if the daily registration budget allows;
-if not, the next push to the token tries again (#10, #16). The app finds out only by re-registering,
-which it does on every launch anyway.
+if not, the next push to the token tries again (#10, #16). A `DeviceTokenNotForTopic`
+token is deleted only if another push in the same poll was accepted, because a
+misconfigured relay gets that answer for every token (#13). Only rows written before the
+poll looked the device up are deleted, so a `PUT` that lands while APNs is answering
+survives (#13). The app finds out only by re-registering, which it does on every launch
+anyway.
 
 ## Limits
 

@@ -477,3 +477,46 @@ Hardening from the security audit (run 1); neither was a vulnerability on Cloudf
   `503 unavailable` must keep the ordinary `5xx` retries, so a note was added there to
   branch on the `error` code, not the status. ntfy treats any non-`200` as a failure
   and doesn't retry, as before.
+
+## #13 Dead-token deletes and re-signing the provider token (2026-12-06)
+
+Hardening from the security audit (run 1). None of the three was reachable by an
+attacker; they were ways a misconfiguration or bad timing could cost real registrations
+or annoy APNs.
+
+- **`DeviceTokenNotForTopic` is deleted only with proof the topic is right.** A wrong
+  `APNS_TOPIC` (say, after a bundle-ID change) makes every send answer it, and deleting
+  on it would wipe every registration a poll touched. Now the poll handler holds those
+  deletes until the fan-out ends, and runs them only if some other send in it was
+  accepted. Chosen over an invalid-ratio threshold: no number to tune, and a wrong
+  topic can never pass it, because nothing is accepted. The cost: a hash whose only
+  devices are foreign tokens keeps them until the 60-day expiry, at one subrequest per
+  poll each. The app is one bundle ID on every platform (checked in the app repo), so
+  a real Pondping device never gets this answer while the topic is right.
+- **Only `DeviceTokenNotForTopic`.** `410` and `BadDeviceToken` are still deleted at
+  once: a wrong topic doesn't cause them, and `BadDeviceToken` is what the made-up
+  tokens of #8 get, so holding it back would keep junk around. (An env mixup would cause
+  `BadDeviceToken`, but env is set per device by the app, not by relay config.)
+- **`POST /v1/test-push` never deletes on `DeviceTokenNotForTopic`**: one send can't
+  tell a foreign token from a wrong topic. The result now carries `reason` for
+  `invalid-token` too, as `failed` already did.
+- **Counts are logged either way**: `notForTopic=` (answers) and `held=` (kept because
+  nothing was sent). `RUNBOOK.md` says what `sent=0` with `held` = `devices` means.
+- **Re-signing is single-flight** (`ApnsTokenCache`). Concurrent `token()` calls share
+  one sign, and `invalidate(jwt)` drops the token only if it's still the current one, so
+  six senders that all get `403 ExpiredProviderToken` for the same token cause one new
+  token, not six. Apple answers `TooManyProviderTokenUpdates` when a provider updates
+  too often. This also covers the 50-minute refresh, which raced the same way.
+- **Compare-and-delete.** `Storage.deleteToken(token, notAfter?)` deletes only rows
+  with `updated_at <= notAfter`. The poll passes the time just before its
+  `devicesForHash` read, not the time of the APNs answer: the push used the env the read
+  returned, so a `PUT` after the read (say, a switch to `production`) hasn't been judged
+  by APNs. `<=` as the issue proposed: a `PUT` in the same second as the read can still
+  be lost, which the app's next launch repairs. `test-push` passes the time before its
+  send. The `DELETE` endpoint passes nothing and still deletes every row.
+- **An unchanged `PUT` isn't protected, and needn't be.** Within 7 days it writes
+  nothing (#10), so its rows keep their old `updated_at`. But it's the same token in the
+  same env that APNs just rejected, so deleting is still right.
+- **Budget:** the delete is priced on the rows it will remove, and the read is charged
+  for all the token's rows it read. If every row is newer than the cutoff, nothing is
+  deleted and only the read is charged.
