@@ -1,13 +1,105 @@
 import { exports } from "cloudflare:workers";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import { apnsPayload } from "../src/core/payload.ts";
+import { route, UNAVAILABLE_RETRY_AFTER } from "../src/core/router.ts";
+import { stubContext } from "./stubs.ts";
 
 const BASE = "https://relay.test";
 const HASH = "a".repeat(64);
+const TOKEN = "ab".repeat(32);
 
+/** Sends `CF-Connecting-IP` as Cloudflare would, unless `init` sets its own headers. */
 function fetchWorker(path: string, init?: RequestInit): Promise<Response> {
-  return exports.default.fetch(new Request(BASE + path, init));
+  const headers = init?.headers ?? { "cf-connecting-ip": "198.51.100.7" };
+  return exports.default.fetch(new Request(BASE + path, { ...init, headers }));
 }
+
+async function expectUnavailable(response: Response) {
+  expect(response.status).toBe(503);
+  expect(response.headers.get("retry-after")).toBe(String(UNAVAILABLE_RETRY_AFTER));
+  expect(response.headers.get("content-type")).toContain("application/json");
+  expect(await response.json()).toEqual({ error: "unavailable", message: "Temporarily unavailable." });
+}
+
+describe("missing client IP (#12)", () => {
+  it("is refused with 503, never rate-limited under a shared key", async () => {
+    for (const ip of [undefined, null, "", "  "]) {
+      const ctx = { ...stubContext(), clientIp: ip };
+      const request = new Request(`${BASE}/${HASH}`, {
+        method: "POST",
+        headers: { "x-poll-id": "abcDEF123456" },
+      });
+      await expectUnavailable(await route(request, ctx));
+      expect(ctx.rateLimiter.calls, String(ip)).toEqual([]);
+    }
+  });
+
+  it("is refused by the Workers entry point when CF-Connecting-IP is absent", async () => {
+    await expectUnavailable(
+      await fetchWorker("/" + HASH, { method: "POST", headers: { "x-poll-id": "abcDEF123456" } }),
+    );
+    await expectUnavailable(await fetchWorker("/health", { headers: {} }));
+  });
+});
+
+describe("dependency failures (#12)", () => {
+  function registration(): Request {
+    return new Request(`${BASE}/v1/registrations`, {
+      method: "PUT",
+      body: JSON.stringify({ token: TOKEN, platform: "ios", env: "production", hashes: [HASH] }),
+    });
+  }
+
+  it("answers 503 unavailable when the rate limiter throws, and logs the error type only", async () => {
+    const log = vi.spyOn(console, "log").mockImplementation(() => {});
+    try {
+      const ctx = stubContext();
+      ctx.rateLimiter.allow = async () => {
+        throw new TypeError(`limiter down for ${ctx.clientIp}`);
+      };
+      const request = new Request(`${BASE}/${HASH}`, {
+        method: "POST",
+        headers: { "x-poll-id": "abcDEF123456" },
+      });
+      await expectUnavailable(await route(request, ctx));
+      expect(log.mock.calls).toEqual([["route: error=TypeError"]]);
+    } finally {
+      log.mockRestore();
+    }
+  });
+
+  it("answers 503 unavailable when storage throws", async () => {
+    const log = vi.spyOn(console, "log").mockImplementation(() => {});
+    try {
+      const ctx = stubContext();
+      for (const key of Object.getOwnPropertyNames(Object.getPrototypeOf(ctx.storage))) {
+        if (key === "constructor") continue;
+        Object.defineProperty(ctx.storage, key, {
+          value: async () => {
+            throw new Error(`D1_ERROR: SELECT ... WHERE token = '${TOKEN}'`);
+          },
+        });
+      }
+      await expectUnavailable(await route(registration(), ctx));
+      expect(log.mock.calls).toEqual([["route: error=Error"]]);
+    } finally {
+      log.mockRestore();
+    }
+  });
+
+  it("keeps HEAD bodiless on a failure", async () => {
+    const log = vi.spyOn(console, "log").mockImplementation(() => {});
+    try {
+      const ctx = stubContext();
+      const failing = { ...ctx, clientIp: undefined };
+      const response = await route(new Request(`${BASE}/health`, { method: "HEAD" }), failing);
+      expect(response.status).toBe(503);
+      expect(await response.text()).toBe("");
+    } finally {
+      log.mockRestore();
+    }
+  });
+});
 
 describe("GET /health", () => {
   it("returns ok", async () => {

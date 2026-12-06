@@ -14,7 +14,8 @@ export type ErrorCode =
   | "rate_limited"
   | "over_capacity"
   | "unauthorized"
-  | "apns_unavailable";
+  | "apns_unavailable"
+  | "unavailable";
 
 export function json(body: unknown, status = 200, headers?: HeadersInit): Response {
   const response = new Response(JSON.stringify(body), { status, headers });

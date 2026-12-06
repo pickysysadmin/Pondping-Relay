@@ -69,6 +69,7 @@ Responses:
 | `200` | Accepted. The same for a hash with no registered devices, so the response doesn't reveal whether a hash is registered. Pushes go out after the response, so a `200` doesn't mean a push was delivered. |
 | `400 invalid_poll_id` | `X-Poll-ID` is missing or malformed. |
 | `429 rate_limited` | Over the per-IP limit or the per-(IP, hash) limit, with `Retry-After: 60`. ntfy logs 429 with a hint about rate limits. |
+| `503 unavailable` | The relay couldn't handle the request (see "Errors"), with `Retry-After: 60`. |
 
 The checks run in this order: the per-IP limit, then `X-Poll-ID`, then the per-(IP, hash)
 limit, so a request rejected with `400` uses up no hash budget. The hash limit is keyed on
@@ -121,6 +122,7 @@ registration budget is spent; the registration it would have confirmed stays in 
 | `413 payload_too_large` | Body over 32 KiB. |
 | `429 rate_limited` | Over the per-IP registration limit. Retry after `Retry-After` seconds. |
 | `503 over_capacity` | The relay's daily D1 budget for registrations is spent: rows written (#10) or rows read (#16). Nothing was changed. `Retry-After` is the seconds until 00:00 UTC, when it resets. |
+| `503 unavailable` | The relay couldn't handle the request (see "Errors"). Retry after `Retry-After` seconds. |
 
 ### `DELETE /v1/registrations` — unregister a device (from the app)
 
@@ -154,7 +156,8 @@ text. The answer is `200` with `{"result": …}`: `{"kind":"sent"}`, `{"kind":"i
 ### `GET /health`
 
 `200` with `{"status":"ok","api":"v1"}`. `HEAD` is also accepted. It doesn't touch D1
-or APNs.
+or APNs. Like every route, it answers `503 unavailable` when the host passes no client IP
+(#12), so a proxy that doesn't forward the caller's IP shows up in health checks.
 
 ## APNs payload
 
@@ -235,5 +238,8 @@ Clients branch on `error`, never on `message`.
 | `unauthorized` | 401 | `POST /v1/test-push` only: missing or wrong bearer secret. |
 | `over_capacity` | 503 | The daily registration write or read budget is spent. `Retry-After` is the seconds until 00:00 UTC. |
 | `apns_unavailable` | 503 | `POST /v1/test-push` only: the APNs key isn't configured. |
+| `unavailable` | 503 | Any route: a dependency (the rate limiter or the database) failed, or the host passed no client IP to rate-limit on (#12). `Retry-After: 60`. The body gives no detail. A `PUT` or `DELETE` that gets it may or may not have been applied, so retry it; both are idempotent. |
 
-The app should retry `429` and `5xx` with backoff and treat other `4xx` as a bug.
+The app should retry `429` and `5xx` with backoff and treat other `4xx` as a bug. Before
+#12 a dependency failure was an unformatted runtime `500` (Cloudflare error 1101); it's
+now `503 unavailable`, and any other `5xx` is still possible from the host or a proxy.

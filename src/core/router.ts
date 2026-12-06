@@ -38,7 +38,38 @@ const routes: Route[] = [
   },
 ];
 
-export async function route(request: Request, ctx: RequestContext): Promise<Response> {
+/**
+ * What the host passes to `route`. `clientIp` may be missing (a proxy that doesn't set
+ * the header); `route` then refuses the request rather than share one rate-limit bucket
+ * among every such caller (#12).
+ */
+export type RouteContext = Omit<RequestContext, "clientIp"> & { clientIp: string | null | undefined };
+
+/** `Retry-After` on `503 unavailable`, in seconds. */
+export const UNAVAILABLE_RETRY_AFTER = 60;
+
+function unavailable(): Response {
+  return error(503, "unavailable", "Temporarily unavailable.", {
+    "retry-after": String(UNAVAILABLE_RETRY_AFTER),
+  });
+}
+
+export async function route(request: Request, ctx: RouteContext): Promise<Response> {
+  const response = await dispatch(request, ctx);
+  return request.method === "HEAD"
+    ? new Response(null, { status: response.status, headers: response.headers })
+    : response;
+}
+
+async function dispatch(request: Request, routeCtx: RouteContext): Promise<Response> {
+  const clientIp = routeCtx.clientIp?.trim();
+  if (!clientIp) {
+    // Fail closed. Nothing to leak here: there is no IP, and the path isn't logged.
+    console.log("route: error=missing-client-ip");
+    return unavailable();
+  }
+  const ctx: RequestContext = { ...routeCtx, clientIp };
+
   const { pathname } = new URL(request.url);
   const match = routes.find((r) => r.matches(pathname, ctx));
   if (!match) {
@@ -50,8 +81,12 @@ export async function route(request: Request, ctx: RequestContext): Promise<Resp
       allow: Object.keys(match.methods).join(", "),
     });
   }
-  const response = await handler(request, ctx);
-  return request.method === "HEAD"
-    ? new Response(null, { status: response.status, headers: response.headers })
-    : response;
+  try {
+    return await handler(request, ctx);
+  } catch (e) {
+    // A dependency failed (rate limiter, storage). Log the error type only: a message
+    // could quote a query or a token (docs/PRIVACY.md, "Logging").
+    console.log(`route: error=${e instanceof Error ? e.name : "unknown"}`);
+    return unavailable();
+  }
 }

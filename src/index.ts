@@ -24,8 +24,9 @@ const unixNow = () => Math.floor(Date.now() / 1000);
 
 export default {
   async fetch(request: Request, env: RelayEnv, ctx: ExecutionContext): Promise<Response> {
-    // Cloudflare always sets CF-Connecting-IP on requests from the internet.
-    const clientIp = request.headers.get("cf-connecting-ip") ?? "unknown";
+    // Cloudflare always sets CF-Connecting-IP on requests from the internet. If it's
+    // missing, route() refuses the request (#12).
+    const clientIp = request.headers.get("cf-connecting-ip");
     return route(request, {
       ...relayContext(env, unixNow),
       clientIp,

@@ -25,7 +25,9 @@ describe("POST /v1/test-push", () => {
   it("doesn't exist on a Worker without TEST_PUSH_SECRET", async () => {
     // The test Worker, like production, has no secret set.
     for (const method of ["POST", "GET"]) {
-      const response = await exports.default.fetch(request({}, null, method));
+      const req = request({}, null, method);
+      req.headers.set("cf-connecting-ip", "198.51.100.7");
+      const response = await exports.default.fetch(req);
       expect(response.status, method).toBe(404);
     }
     const ctx = stubContext();

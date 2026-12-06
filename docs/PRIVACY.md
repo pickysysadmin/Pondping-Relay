@@ -61,7 +61,9 @@ exists so that made-up tokens can't push real devices out of the per-poll cap (#
   message ID or IP address. A poll request logs one line such as
   `poll: devices=2 capped=false sent=2 failed=0 invalid=0`, and an error logs only its
   type (`poll: error=Error`), because an error message could quote a query or a token
-  (#4).
+  (#4). A request that fails because the rate limiter or D1 threw logs
+  `route: error=<type>` the same way, and one refused for lack of a client IP logs
+  `route: error=missing-client-ip` (#12).
 - **Workers Logs is turned off** (`observability.enabled: false` in `wrangler.jsonc`),
   because its invocation logs would store each request's path, and the path is the
   topic hash.

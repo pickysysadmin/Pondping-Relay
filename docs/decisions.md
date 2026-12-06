@@ -446,3 +446,34 @@ What changed:
   reading exactly 1 row (the check), an unchanged 200-hash `PUT` reading 202 (check,
   rows, charge). Inferred, not observed: that production D1 counts reads the same way,
   and the worst-case arithmetic above.
+
+## #12 Missing client IP and dependency failures (2026-12-06)
+
+Hardening from the security audit (run 1); neither was a vulnerability on Cloudflare.
+
+- **No client IP fails closed, in the core.** `route()` takes the IP as
+  `string | null | undefined` (`RouteContext`) and answers `503 unavailable` when it's
+  missing or blank, before routing. It used to fall back to the literal `"unknown"`, so
+  every such caller would share one rate-limit bucket: unreachable behind Cloudflare,
+  which always sets `CF-Connecting-IP`, but a global lockout for a self-hosted build
+  behind a proxy that doesn't set its header. Putting the check in the core means a
+  future host adapter only has to pass what it has; it can't pick a bad default.
+- **It covers `/health` too.** A relay that can't tell callers apart is broken for every
+  rate-limited route, and a failing health check is how a self-hosted admin would notice.
+  `503` rather than `400` because the caller did nothing wrong: it's the host's
+  configuration.
+- **Dependency failures answer `503 unavailable`** with `Retry-After: 60` and a fixed
+  message, instead of a runtime `500` (Cloudflare error 1101). The `try` wraps the
+  handler in `route()`, so it covers the rate limiter, D1 and request-body reads, on any
+  host. The log line has the error's `name` only (docs/PRIVACY.md). Errors in deferred
+  work (the poll fan-out) are already caught there (#4) and don't reach it.
+- **One new error code** for both cases, rather than one each: a client can't act
+  differently on them, and the log line tells the operator which it was. 60 s matches the
+  `429` `Retry-After`.
+- **App impact: none.** Adding an error code isn't breaking (docs/API.md, "Versioning").
+  The app retries every `5xx` with backoff (`RelayClient.swift`, `PushRegistrar.swift`),
+  which already covered the old `500`. eric/Pondping#12 is closed and needs no change.
+  eric/Pondping#37 special-cases `503 over_capacity` (don't retry until the next day);
+  `503 unavailable` must keep the ordinary `5xx` retries, so a note was added there to
+  branch on the `error` code, not the status. ntfy treats any non-`200` as a failure
+  and doesn't retry, as before.
