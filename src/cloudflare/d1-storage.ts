@@ -126,4 +126,13 @@ export class D1Storage implements Storage {
   async deleteWriteBudgetBefore(day: number): Promise<void> {
     await this.db.prepare("DELETE FROM write_budget WHERE day < ?1").bind(day).run();
   }
+
+  async ping(): Promise<void> {
+    // LIMIT 0 compiles against both tables (a missing one is an error) but steps no rows,
+    // so D1 bills 0 rows read (asserted in test/index.test.ts).
+    await this.db.prepare(PING_SQL).run();
+  }
 }
+
+export const PING_SQL =
+  "SELECT (SELECT 1 FROM registrations LIMIT 0), (SELECT 1 FROM write_budget LIMIT 0)";

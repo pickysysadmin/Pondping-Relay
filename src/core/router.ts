@@ -15,7 +15,15 @@ interface Route {
   methods: Partial<Record<string, Handler>>;
 }
 
-const health: Handler = () => json({ status: "ok", api: "v1" });
+/**
+ * Readiness, checked by every deploy (#11). Storage failing throws, which dispatch turns
+ * into `503 unavailable`. A missing APNs key still answers 200, since the relay works
+ * without sending, but says so; the deploy fails on it.
+ */
+const health: Handler = async (_request, ctx) => {
+  await ctx.storage.ping();
+  return json({ status: "ok", api: "v1", apns: ctx.apns ? "configured" : "missing" });
+};
 
 const routes: Route[] = [
   {

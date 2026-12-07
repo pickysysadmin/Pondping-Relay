@@ -157,8 +157,13 @@ foreign token from a wrong `APNS_TOPIC`), or
 
 ### `GET /health`
 
-`200` with `{"status":"ok","api":"v1"}`. `HEAD` is also accepted. It doesn't touch D1
-or APNs. Like every route, it answers `503 unavailable` when the host passes no client IP
+`200` with `{"status":"ok","api":"v1","apns":"configured"}`. `HEAD` is also accepted.
+
+It's a readiness check (#11): it runs one D1 query that reads no rows, so it answers
+`503 unavailable` when the database is unreachable or lacks the relay's tables. It
+doesn't contact APNs; `apns` is `"missing"` when no APNs key is configured, in which
+case polls answer `200` but send nothing. Every deploy fails unless `status` is `ok` and
+`apns` is `configured`. Like every route, it answers `503 unavailable` when the host passes no client IP
 (#12), so a proxy that doesn't forward the caller's IP shows up in health checks.
 
 ## APNs payload

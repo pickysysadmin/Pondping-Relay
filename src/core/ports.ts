@@ -72,6 +72,11 @@ export interface Storage {
   chargeBudget(day: number, cost: BudgetCount): Promise<void>;
   /** Delete the counts of days before `day`. */
   deleteWriteBudgetBefore(day: number): Promise<void>;
+  /**
+   * Readiness probe for `GET /health` (#11): throws unless the database answers and has
+   * the relay's tables. Reads no rows, so a public caller can't spend the read budget.
+   */
+  ping(): Promise<void>;
 }
 
 /** Estimated D1 rows written and read by registrations (#10, #16). */

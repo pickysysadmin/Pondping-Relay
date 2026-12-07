@@ -11,7 +11,17 @@ Every push to `main` runs `.forgejo/workflows/deploy.yml` on the Forgejo runner:
 1. `npm ci`, `npm run typecheck` and `npm test`. A failure stops the run here.
 2. `npm run db:migrate`: applies new files in `migrations/` to the production D1.
 3. `npm run deploy`: `wrangler deploy`, which also syncs the custom domain and cron.
-4. `GET /health` on the production hostname must answer.
+4. `GET /health` on the production hostname must answer `200` with `"status":"ok"`
+   (it probes D1) and `"apns":"configured"` (the `APNS_KEY` secret is set).
+
+Deploys run one at a time, in push order (`concurrency: deploy-production`): a push made
+while a deploy runs waits for it rather than racing or cancelling it.
+
+Only the `db:migrate` and `deploy` steps get the Cloudflare secrets; `npm ci` doesn't, so
+a dependency's install script can't read them. `actions/checkout` and
+`actions/setup-node` are pinned to commit SHAs (tag in a comment). To update one, resolve
+the new tag with `git ls-remote https://data.forgejo.org/actions/<name> refs/tags/<tag>`,
+check GitHub gives the same SHA, and change both workflows.
 
 Pull requests and other branches run only step 1 (`.forgejo/workflows/ci.yml`).
 
@@ -55,10 +65,13 @@ then:
 - **Zone resources:** only `pickysysadmin.ca`.
 - **Add:** Account → D1 → Edit (the template has no D1 permission; needed for
   `migrations apply --remote`).
-- **Remove** what the relay doesn't use: Workers KV Storage and Workers R2 Storage.
+- **Remove** what the relay doesn't use: Workers KV Storage, Workers R2 Storage and
+  Workers Tail. Deploys don't tail, and tail streams request paths, which contain topic
+  hashes (#11). `wrangler tail` under "Viewing logs" runs with your own `wrangler login`,
+  not this token.
 
-That leaves Workers Scripts (edit), Workers Routes (edit, zone), Workers Tail (read),
-D1 (edit), Account Settings (read), User Details (read) and Memberships (read).
+That leaves Workers Scripts (edit), Workers Routes (edit, zone), D1 (edit), Account
+Settings (read), User Details (read) and Memberships (read).
 
 Cloudflare's docs don't say whether a custom domain also needs Zone → DNS → Edit
 (it creates a DNS record and a certificate). If the first deploy fails on the custom
@@ -68,7 +81,9 @@ domain with an authorization error, add that permission to the token.
 
 1. Create the token above and add both Forgejo secrets.
 2. Push to `main` (or re-run the latest Deploy run). CI creates the Worker, applies
-   `0001_registrations.sql` and attaches `pondping-relay.pickysysadmin.ca`.
+   the migrations and attaches `pondping-relay.pickysysadmin.ca`. On this first run the
+   health check **fails** with "APNS_KEY is not set": the Worker has to exist before it
+   can get a secret.
 3. Give it the APNs key. Until this is set, polls answer `200` but send nothing
    (`apns=unavailable`):
 
@@ -76,7 +91,9 @@ domain with an authorization error, add that permission to the token.
    npx wrangler secret put APNS_KEY < ~/path/to/AuthKey_<KEYID>.p8
    ```
 
-4. `curl https://pondping-relay.pickysysadmin.ca/health` → `{"status":"ok","api":"v1"}`.
+4. Re-run the Deploy run; it goes green. By hand:
+   `curl https://pondping-relay.pickysysadmin.ca/health` →
+   `{"status":"ok","api":"v1","apns":"configured"}`.
 
 **Split DNS.** `pickysysadmin.ca` uses split DNS, so a new hostname (this one, the
 preview's, any future one) resolves on the internet straight away but not from the Mac,

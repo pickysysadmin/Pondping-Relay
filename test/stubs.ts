@@ -61,6 +61,8 @@ export class MemoryStorage implements Storage {
     for (const d of this.reads.keys()) if (d < day) this.reads.delete(d);
   }
 
+  async ping() {}
+
   async replaceRegistrations(device: Device, hashes: readonly string[], now: number) {
     this.writes++;
     // The verified bit survives a PUT unless the env changes, as in D1Storage.

@@ -1,5 +1,6 @@
-import { exports } from "cloudflare:workers";
+import { env, exports } from "cloudflare:workers";
 import { describe, expect, it, vi } from "vitest";
+import { D1Storage, PING_SQL } from "../src/cloudflare/d1-storage.ts";
 import { apnsPayload } from "../src/core/payload.ts";
 import { route, UNAVAILABLE_RETRY_AFTER } from "../src/core/router.ts";
 import { stubContext } from "./stubs.ts";
@@ -102,11 +103,42 @@ describe("dependency failures (#12)", () => {
 });
 
 describe("GET /health", () => {
-  it("returns ok", async () => {
+  it("returns ok after probing D1, and reports the APNs key missing in tests", async () => {
     const response = await fetchWorker("/health");
     expect(response.status).toBe(200);
     expect(response.headers.get("content-type")).toContain("application/json");
-    expect(await response.json()).toEqual({ status: "ok", api: "v1" });
+    expect(await response.json()).toEqual({ status: "ok", api: "v1", apns: "missing" });
+  });
+
+  it("reports a configured APNs sender", async () => {
+    const response = await route(new Request(`${BASE}/health`), stubContext());
+    expect(await response.json()).toEqual({ status: "ok", api: "v1", apns: "configured" });
+  });
+
+  it("answers 503 unavailable when the storage probe fails (#11)", async () => {
+    const log = vi.spyOn(console, "log").mockImplementation(() => {});
+    try {
+      const ctx = stubContext();
+      ctx.storage.ping = async () => {
+        throw new Error("D1_ERROR: no such table: registrations");
+      };
+      await expectUnavailable(await route(new Request(`${BASE}/health`), ctx));
+      expect(log.mock.calls).toEqual([["route: error=Error"]]);
+    } finally {
+      log.mockRestore();
+    }
+  });
+
+  it("probes D1 with a query that reads no rows and fails on a missing table", async () => {
+    const { meta } = await env.DB.prepare(PING_SQL).run();
+    expect(meta.rows_read).toBe(0);
+    await new D1Storage(env.DB).ping();
+    await env.DB.exec("ALTER TABLE write_budget RENAME TO write_budget_gone");
+    try {
+      await expect(new D1Storage(env.DB).ping()).rejects.toThrow();
+    } finally {
+      await env.DB.exec("ALTER TABLE write_budget_gone RENAME TO write_budget");
+    }
   });
 
   it("answers HEAD without a body", async () => {

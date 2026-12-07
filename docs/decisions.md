@@ -591,3 +591,51 @@ off for privacy, so the relay's own log lines can't be the signal.
   "Monitoring and alerts". The SQL windows are a rolling 24 h, not the UTC day the limits
   reset on; a rolling window always covers today's usage so far, so it can only fire
   early, never late (apart from sampling).
+
+## #11 Deploy pipeline hardening (2026-12-06)
+
+From the 2026-12-05 security audit. None of these fixes a shown vulnerability; they
+limit what a compromised dependency, a moved tag or two quick pushes could do.
+
+- **Actions are pinned to commit SHAs**, with the tag in a comment: `actions/checkout`
+  v4.4.0 (`11d5960…`) and `actions/setup-node` v4.4.0 (`49933ea…`). Tags can be moved,
+  and the deploy job holds the Cloudflare token. Both SHAs were checked to be identical
+  on data.forgejo.org (Forgejo's default actions mirror) and on GitHub, so the pin works
+  whichever one the runner pulls from. How to update them is in RUNBOOK.md.
+- **The Cloudflare secrets are step-scoped**, given only to `db:migrate` and `deploy`, so
+  `npm ci`'s lifecycle scripts never see them. That was chosen over
+  `npm ci --ignore-scripts`, which would also skip workerd's and esbuild's own install
+  steps, and leaves every package's code free to run, as `wrangler` does in those two
+  steps. The env lines are written out twice rather than through a YAML anchor, because
+  Forgejo's support for anchors isn't documented.
+- **`concurrency: deploy-production`, `cancel-in-progress: false`**, workflow-level in
+  `deploy.yml`. Forgejo's docs (17.x, read 2026-12-06) say that without the key a new
+  push *cancels* the running invocation of the same workflow, which could stop a deploy
+  between migrate and deploy. With the group and `false`, an earlier run finishes
+  before a newer one starts. The docs call this best-effort and don't say whether all
+  pending runs are kept or only the latest. Either is fine here, because every run
+  deploys the head of `main` it was started for, and the latest one runs last.
+  `ci.yml` keeps the default: cancelling an outdated test run is harmless.
+- **`/health` is a readiness check.** It calls a new `Storage.ping()`, which on D1 runs
+  `SELECT (SELECT 1 FROM registrations LIMIT 0), (SELECT 1 FROM write_budget LIMIT 0)`.
+  That fails if the binding or either table is broken, but steps no rows, so a public,
+  unlimited route can't spend D1's rows-read allowance. `meta.rows_read` is 0 in the
+  local test D1. Production D1 is expected to match, since both are SQLite, but that
+  wasn't measured. A storage failure goes through the router's existing catch and
+  answers `503 unavailable`. A separate `/ready` route and a CI-side
+  `wrangler d1 execute` were rejected: the first adds a route to the contract, and the
+  second doesn't prove the deployed Worker's binding works.
+- **A missing `APNS_KEY` fails the deploy** (Eric's call). `/health` reports
+  `"apns":"configured"` or `"missing"` and stays `200` either way, since the relay
+  still serves. The deploy step checks the field. Telling the public whether a key is
+  set was judged low-sensitivity. The cost is that the very first deploy of a new
+  Worker fails once, until `wrangler secret put` (RUNBOOK.md, "First production
+  deploy"). The app doesn't call `/health`, so its contract change needs no app issue.
+- **The CI token loses Workers Tail (read).** Deploys never tail, and tail streams
+  request paths, which carry topic hashes. Eric removes it from the live token in the
+  dashboard; until then the RUNBOOK lists the intended set.
+- **Owner checks (2026-12-06).** Through the API, `main` has **no branch protection**
+  (`GET /repos/eric/Pondping-Relay/branch_protections` → `[]`). The repo is private with
+  no forks. Forgejo's docs say a `pull_request` workflow from a fork gets no secrets and
+  a read-only token, and neither workflow uses `pull_request_target`, so fork PRs can't
+  reach the Cloudflare token.
