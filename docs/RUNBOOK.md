@@ -152,7 +152,7 @@ request headers, including the caller's IP (`CF-Connecting-IP`), so don't use th
 format or save tail output to a file. The relay's own `console.log` lines contain only
 counts and outcomes, never tokens, hashes or IPs.
 
-A poll logs `poll: devices=… sent=… failed=… invalid=… notForTopic=… held=…`. Lines
+A poll logs `poll: devices=… sent=… failed=… invalid=… notForTopic=… held=… refused=…`. Lines
 with `sent=0` and `held` equal to `devices` mean every push got `400
 DeviceTokenNotForTopic`: `APNS_TOPIC` in `wrangler.jsonc` doesn't match the app's bundle
 ID (`ca.pickysysadmin.Pondping`). The relay keeps those registrations rather than
@@ -160,6 +160,81 @@ deleting them (#13), so fixing the var and redeploying is enough.
 
 Request counts and errors over time are in the dashboard: Workers & Pages →
 `pondping-relay` → Metrics. Those are aggregate and fine to look at.
+
+## Monitoring and alerts
+
+Workers Logs stays off, so the relay counts the events that matter itself (#15): it
+writes one data point to Workers Analytics Engine per fan-out that found devices or
+failed, per `429`, per `503 over_capacity` and per `503 unavailable`. Counts and names
+only (`docs/PRIVACY.md`, "Metrics"). Production writes to the dataset `pondping_relay`,
+preview to `pondping_relay_preview`. Columns (`src/cloudflare/analytics-metrics.ts`):
+
+| Column | Content |
+|---|---|
+| `blob1` (and `index1`) | `fan-out`, `rate-limited`, `over-capacity` or `unavailable` |
+| `blob2` | fan-out: `pushed`, `no-apns`, `error`; rate-limited: `poll-ip`, `poll-hash`, `registration-ip`; unavailable: `dependency`, `missing-client-ip` |
+| `double1`–`double8` | fan-out only: devices, capped (0/1), sent, failed, invalid, notForTopic, held, refused |
+
+Analytics Engine may sample, so count with `SUM(_sample_interval)`, and weight sums the
+same way. To look at the data by hand, use the Analytics Engine SQL API with a token
+that has Account Analytics Read:
+
+```sh
+curl -s "https://api.cloudflare.com/client/v4/accounts/$ACCOUNT_ID/analytics_engine/sql" \
+  -H "Authorization: Bearer $TOKEN" \
+  --data "SELECT blob1, blob2, SUM(_sample_interval) AS n FROM pondping_relay
+          WHERE timestamp > NOW() - INTERVAL '1' DAY GROUP BY blob1, blob2"
+```
+
+### The alerts
+
+Each is a Cloudflare **Custom Alert** notification (account Notifications → Add →
+Custom Alert; not under Workers Observability, which stays disabled). Each sends email to
+Eric and re-alerts at most once a day (`alert_interval` 24h). Threshold trigger, run
+every 15 minutes. Windows are a rolling 24 h: that can only fire early compared with
+the UTC-day limits, never late. The thresholds are starting values; tune them here.
+
+| Alert | Source | Query | Fires when |
+|---|---|---|---|
+| Worker requests near the Free limit | SQL API | `SELECT count() AS requests FROM events.workersInvocations WHERE timestamp >= NOW() - INTERVAL '1' DAY` | `>= 70000` (70% of 100k, account-wide: preview counts too) |
+| Worker invocations failing | SQL API | `SELECT count() AS failed FROM events.workersInvocations WHERE scriptName = 'pondping-relay' AND status != 'success' AND timestamp >= NOW() - INTERVAL '1' DAY` | `>= 1` (exceptions, exceeded CPU or memory) |
+| D1 rows written near the Free limit | SQL API | `SELECT sum(rowsWritten) AS rows_written FROM events.d1Queries WHERE timestamp >= NOW() - INTERVAL '1' DAY` | `>= 70000` |
+| D1 rows read near the Free limit | SQL API | `SELECT sum(rowsRead) AS rows_read FROM events.d1Queries WHERE timestamp >= NOW() - INTERVAL '1' DAY` | `>= 3500000` |
+| Fan-out capped | Analytics Engine | `SELECT SUM(_sample_interval) AS capped FROM pondping_relay WHERE blob1 = 'fan-out' AND double2 > 0 AND timestamp > NOW() - INTERVAL '1' DAY` | `> 0` |
+| APNs retries refused | Analytics Engine | `SELECT SUM(_sample_interval * double8) AS refused FROM pondping_relay WHERE blob1 = 'fan-out' AND timestamp > NOW() - INTERVAL '1' DAY` | `> 0` |
+| Relay refusing or failing | Analytics Engine | `SELECT SUM(_sample_interval) AS n FROM pondping_relay WHERE (blob1 IN ('over-capacity', 'unavailable') OR (blob1 = 'fan-out' AND blob2 IN ('error', 'no-apns'))) AND timestamp > NOW() - INTERVAL '1' DAY` | `> 0` |
+| APNs sends failing | Analytics Engine | `SELECT SUM(_sample_interval * double4) AS failed FROM pondping_relay WHERE blob1 = 'fan-out' AND timestamp > NOW() - INTERVAL '1' DAY` | `>= 20` |
+| Rate limits hit | Analytics Engine | `SELECT SUM(_sample_interval) AS n FROM pondping_relay WHERE blob1 = 'rate-limited' AND timestamp > NOW() - INTERVAL '1' DAY` | `> 100` |
+
+The Analytics Engine alerts can only be created once the dataset exists, after the first
+deploy with #15 has written a data point (a `429` or any poll for a registered topic).
+
+### What an alert means, and what to do first
+
+- **Worker requests near the limit:** a steady climb means real growth; time for
+  Workers Paid ("Upgrading to Workers Paid" below, #7). A sudden jump is usually one
+  ntfy server misbehaving: check Metrics for when it started.
+- **Worker invocations failing:** a bug or a platform limit. Reproduce with
+  `npx wrangler tail --format pretty --status error` (see "Viewing logs").
+- **D1 near a limit:** see "Free-plan limits" below. With the registration budgets in
+  place this should mean something other than registrations is writing or reading.
+- **Fan-out capped:** some topic has more than 40 devices, so devices past the cap miss
+  messages (and since #8, a new device on such a topic gets nothing). Raise
+  `MAX_DEVICES_PER_POLL` with #7.
+- **APNs retries refused:** APNs was failing during a fan-out and the per-poll request
+  budget ran out, so some sends weren't retried. Usually an APNs incident; if it
+  persists, check the failed alert and the APNs key.
+- **Relay refusing or failing:** `over-capacity` is the registration budget spent for
+  the day (see "Registration budget"); `unavailable`/`dependency` and fan-out `error`
+  mean D1 or the rate limiter threw, typically a spent D1 quota; `no-apns` means the
+  `APNS_KEY` secret is missing (see "Secrets"); `missing-client-ip` shouldn't happen
+  behind Cloudflare at all. Query by `blob2` (above) to see which.
+- **APNs sends failing:** usually the key (revoked, wrong ID) or an APNs outage. Check
+  Apple's system status, then the key (see "Rotating the APNs key"). Every push
+  answering `DeviceTokenNotForTopic` shows up as `held` instead (see "Viewing logs").
+- **Rate limits hit:** break it down by `blob2`. `poll-ip` means one ntfy server is
+  sending too much; `poll-hash` a busy or abused topic (#9); `registration-ip` many
+  devices behind one address (CGNAT) or abuse.
 
 ## Free-plan limits
 

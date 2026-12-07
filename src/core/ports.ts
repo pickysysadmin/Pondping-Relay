@@ -4,7 +4,7 @@
 // Cloudflare implementation (src/cloudflare/) and a test stub (test/); a self-hosted
 // Node or Bun build adds one more implementation. The ports are declared here in #1
 // and implemented by the issues that need them: Storage in #2, ApnsSender in #3
-// (src/core/apns.ts, with the host's fetch), RateLimiter in #2/#4.
+// (src/core/apns.ts, with the host's fetch), RateLimiter in #2/#4, Metrics in #15.
 
 import type { ApnsPayload } from "./payload.ts";
 
@@ -113,4 +113,49 @@ export interface SendOptions {
 /** Sends one alert to APNs (fetch over HTTP/2 on Cloudflare). */
 export interface ApnsSender {
   send(device: Device, payload: ApnsPayload, options?: SendOptions): Promise<ApnsResult>;
+}
+
+/** What one poll's fan-out did. Counts only. */
+export interface FanOutCounts {
+  devices: number;
+  /** True when more devices were registered than MAX_DEVICES_PER_POLL. */
+  capped: boolean;
+  sent: number;
+  failed: number;
+  /** Dead-token answers, including `notForTopic`. */
+  invalid: number;
+  /** Of `invalid`, 400 DeviceTokenNotForTopic answers (#13). */
+  notForTopic: number;
+  /**
+   * Of `notForTopic`, those whose registrations were kept because no send in the
+   * fan-out got through, which is what a wrong APNS_TOPIC looks like (#13).
+   */
+  held: number;
+  /** Retries and re-signs turned away because the poll's APNS_REQUESTS_PER_POLL ran out (#15). */
+  refused: number;
+}
+
+/**
+ * How a fan-out ended: it pushed (to at least one device), there was no APNs sender for
+ * its devices, or a dependency threw (a D1 failure, such as a spent daily quota).
+ */
+export type FanOutOutcome = "pushed" | "no-apns" | "error";
+
+/**
+ * One event worth counting (#15). Counts, outcomes and scope names only: never a hash,
+ * token, poll ID or IP, and nothing that could single out a topic (docs/PRIVACY.md).
+ */
+export type MetricEvent =
+  | { kind: "fan-out"; outcome: FanOutOutcome; counts: FanOutCounts }
+  /** A request answered 429 by the limiter for `scope`. */
+  | { kind: "rate-limited"; scope: RateLimitScope }
+  /** A registration call answered `503 over_capacity`: the day's D1 budget is spent (#10, #16). */
+  | { kind: "over-capacity" }
+  /** A request answered `503 unavailable` (#12). */
+  | { kind: "unavailable"; cause: "dependency" | "missing-client-ip" };
+
+/** Event counters (Workers Analytics Engine on Cloudflare). */
+export interface Metrics {
+  /** Records one event. Never throws and never waits: a metric must not fail a request. */
+  record(event: MetricEvent): void;
 }

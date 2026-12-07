@@ -1,11 +1,12 @@
 // What a handler gets besides the request. The host entry point (src/index.ts on
 // Cloudflare) builds it from its own runtime, so the core never touches host APIs.
 
-import type { ApnsSender, RateLimiter, Storage } from "./ports.ts";
+import type { ApnsSender, Metrics, RateLimiter, Storage } from "./ports.ts";
 
 export interface RelayContext {
   storage: Storage;
   rateLimiter: RateLimiter;
+  metrics: Metrics;
   /** Absent when the APNs key isn't configured (tests, `wrangler dev`). */
   apns?: ApnsSender | undefined;
   /** Current time in Unix seconds. */

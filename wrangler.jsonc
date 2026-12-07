@@ -45,6 +45,15 @@
 			"migrations_dir": "migrations"
 		}
 	],
+	// Workers Analytics Engine: the relay's event counters (#15). Counts and names only
+	// (docs/PRIVACY.md, "Metrics"); the layout is in src/cloudflare/analytics-metrics.ts and
+	// the alerts that read it are in docs/RUNBOOK.md. The dataset is created on first write.
+	"analytics_engine_datasets": [
+		{
+			"binding": "METRICS",
+			"dataset": "pondping_relay"
+		}
+	],
 	// Workers Rate Limiting. Set in #2 and #4 (docs/decisions.md); docs/API.md "Limits"
 	// must match. Period must be 10 or 60 seconds.
 	// namespace_id is an arbitrary positive integer, unique per account.
@@ -105,6 +114,13 @@
 					// From `wrangler d1 create pondping-relay-preview`.
 					"database_id": "4536a49a-8019-4027-91b8-ff4b610c4f9b",
 					"migrations_dir": "migrations"
+				}
+			],
+			// Its own dataset, so the production alerts never count preview traffic.
+			"analytics_engine_datasets": [
+				{
+					"binding": "METRICS",
+					"dataset": "pondping_relay_preview"
 				}
 			],
 			"ratelimits": [

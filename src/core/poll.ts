@@ -14,7 +14,13 @@ import {
   RATE_LIMIT_RETRY_AFTER_SECONDS,
 } from "./limits.ts";
 import { apnsPayload } from "./payload.ts";
-import type { ApnsResult, ApnsSender, RegisteredDevice } from "./ports.ts";
+import type {
+  ApnsResult,
+  ApnsSender,
+  FanOutCounts,
+  RateLimitScope,
+  RegisteredDevice,
+} from "./ports.ts";
 import { isTopicMismatch, pushToDevice } from "./push.ts";
 import { isPollId } from "./validation.ts";
 import { deleteTokenWithinBudget } from "./write-budget.ts";
@@ -24,7 +30,7 @@ export async function poll(request: Request, ctx: RequestContext): Promise<Respo
   const hash = new URL(request.url).pathname.slice(1);
 
   // Per IP first, so a flooding caller is turned away before anything else.
-  if (!(await ctx.rateLimiter.allow("poll-ip", ctx.clientIp))) return rateLimited();
+  if (!(await ctx.rateLimiter.allow("poll-ip", ctx.clientIp))) return rateLimited(ctx, "poll-ip");
 
   // Validate before the hash limit, so a rejected request uses up no hash budget.
   const pollId = request.headers.get("x-poll-id");
@@ -37,7 +43,7 @@ export async function poll(request: Request, ctx: RequestContext): Promise<Respo
   // who knows a hash use it up and suppress the real server's pushes (#9). It's checked
   // for unknown hashes too, so a 429 says nothing about registration.
   if (!(await ctx.rateLimiter.allow("poll-hash", `${ctx.clientIp} ${hash}`))) {
-    return rateLimited();
+    return rateLimited(ctx, "poll-hash");
   }
 
   // The body and any other headers are ignored (ntfy sends none today, and may add some).
@@ -45,33 +51,21 @@ export async function poll(request: Request, ctx: RequestContext): Promise<Respo
   return json({ status: "ok" });
 }
 
-function rateLimited(): Response {
+function rateLimited(ctx: RelayContext, scope: RateLimitScope): Response {
+  ctx.metrics.record({ kind: "rate-limited", scope });
   return error(429, "rate_limited", "Too many poll requests.", {
     "retry-after": String(RATE_LIMIT_RETRY_AFTER_SECONDS),
   });
 }
 
-export interface FanOutCounts {
-  devices: number;
-  /** True when more devices were registered than MAX_DEVICES_PER_POLL. */
-  capped: boolean;
-  sent: number;
-  failed: number;
-  /** Dead-token answers, including `notForTopic`. */
-  invalid: number;
-  /** Of `invalid`, 400 DeviceTokenNotForTopic answers (#13). */
-  notForTopic: number;
-  /**
-   * Of `notForTopic`, those whose registrations were kept because no send in the
-   * fan-out got through, which is what a wrong APNS_TOPIC looks like (#13).
-   */
-  held: number;
-}
+export type { FanOutCounts };
 
 /**
  * Pushes to the devices registered for `hash`, at most MAX_DEVICES_PER_POLL of them and
- * at most APNS_REQUESTS_PER_POLL APNs requests in all. Never throws. Logs counts only
- * (docs/PRIVACY.md, "Logging").
+ * at most APNS_REQUESTS_PER_POLL APNs requests in all. Never throws. Logs and records
+ * counts only (docs/PRIVACY.md, "Logging" and "Metrics"). A fan-out that found no
+ * devices and had nothing go wrong isn't recorded: it would only use up the metrics
+ * quota (#15).
  */
 export async function fanOut(ctx: RelayContext, hash: string, pollId: string): Promise<FanOutCounts> {
   const counts: FanOutCounts = {
@@ -82,6 +76,7 @@ export async function fanOut(ctx: RelayContext, hash: string, pollId: string): P
     invalid: 0,
     notForTopic: 0,
     held: 0,
+    refused: 0,
   };
   // Before the lookup: a dead token's rows written after this are a re-registration
   // that APNs hasn't judged, so they stay (#13).
@@ -95,19 +90,24 @@ export async function fanOut(ctx: RelayContext, hash: string, pollId: string): P
     const apns = ctx.apns;
     if (devices.length > 0 && !apns) {
       console.log(`poll: devices=${counts.devices} apns=unavailable`);
+      ctx.metrics.record({ kind: "fan-out", outcome: "no-apns", counts: { ...counts } });
       return counts;
     }
     if (apns) await pushAll(ctx, apns, devices, apnsPayload(hash, pollId), counts, readAt);
   } catch (e) {
     // The error's name only: a message could quote a query or a token.
     console.log(`poll: error=${e instanceof Error ? e.name : "unknown"}`);
+    ctx.metrics.record({ kind: "fan-out", outcome: "error", counts: { ...counts } });
     return counts;
   }
   console.log(
     `poll: devices=${counts.devices} capped=${counts.capped} sent=${counts.sent} ` +
       `failed=${counts.failed} invalid=${counts.invalid} notForTopic=${counts.notForTopic} ` +
-      `held=${counts.held}`,
+      `held=${counts.held} refused=${counts.refused}`,
   );
+  if (counts.devices > 0) {
+    ctx.metrics.record({ kind: "fan-out", outcome: "pushed", counts: { ...counts } });
+  }
   return counts;
 }
 
@@ -123,7 +123,10 @@ async function pushAll(
   // left, first come first served.
   let spare = APNS_REQUESTS_PER_POLL - devices.length;
   const mayRetry = () => {
-    if (spare <= 0) return false;
+    if (spare <= 0) {
+      counts.refused++;
+      return false;
+    }
     spare--;
     return true;
   };

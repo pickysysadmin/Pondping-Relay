@@ -68,8 +68,13 @@ export function chargeReads(ctx: RelayContext, reads: number): Promise<void> {
   return ctx.storage.chargeBudget(utcDay(ctx.now()), { writes: WRITE_COST.call, reads });
 }
 
-/** `503 over_capacity`, retryable at the next 00:00 UTC, when the budget resets. */
-export function overCapacity(now: number): Response {
+/**
+ * `503 over_capacity`, retryable at the next 00:00 UTC, when the budget resets. Records
+ * it (#15): users notice a refused registration before almost anything else.
+ */
+export function overCapacity(ctx: RelayContext): Response {
+  const now = ctx.now();
+  ctx.metrics.record({ kind: "over-capacity" });
   return error(503, "over_capacity", "The relay's daily registration budget is spent.", {
     "retry-after": String((utcDay(now) + 1) * DAY_SECONDS - now),
   });

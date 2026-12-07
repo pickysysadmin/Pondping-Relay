@@ -152,7 +152,7 @@ describe("POST /<hash> fan-out", () => {
       expect(ctx.storage.rows).toHaveLength(3);
       expect(ctx.storage.writes).toBe(3); // the registrations only
       expect(log.mock.calls.map((a) => a.join(" "))).toEqual([
-        "poll: devices=3 capped=false sent=0 failed=0 invalid=3 notForTopic=3 held=3",
+        "poll: devices=3 capped=false sent=0 failed=0 invalid=3 notForTopic=3 held=3 refused=0",
       ]);
     } finally {
       log.mockRestore();
@@ -223,7 +223,7 @@ describe("POST /<hash> fan-out", () => {
       await fanOut(ctx, HASH, POLL_ID);
       const lines = log.mock.calls.map((args) => args.join(" "));
       expect(lines).toEqual([
-        "poll: devices=2 capped=false sent=2 failed=0 invalid=0 notForTopic=0 held=0",
+        "poll: devices=2 capped=false sent=2 failed=0 invalid=0 notForTopic=0 held=0 refused=0",
         "poll: error=Error",
       ]);
     } finally {

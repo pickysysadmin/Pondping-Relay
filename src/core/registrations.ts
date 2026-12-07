@@ -62,7 +62,7 @@ export async function putRegistrations(request: Request, ctx: RequestContext): P
   // Check the read budget before reading the token's rows, so a refused PUT reads none of
   // them (#16). Then charge what was read, even for an unchanged PUT that writes nothing:
   // otherwise re-sending the same set would read rows without limit.
-  if (!(await mayRead(ctx))) return overCapacity(now);
+  if (!(await mayRead(ctx))) return overCapacity(ctx);
   const existing = await ctx.storage.registrationsOf(token);
   const reads = readsFor(existing.length);
 
@@ -74,7 +74,7 @@ export async function putRegistrations(request: Request, ctx: RequestContext): P
 
   if (!(await reserveWrites(ctx, writeCost(existing, distinct), reads))) {
     if (existing.length > 0) await chargeReads(ctx, reads);
-    return overCapacity(now);
+    return overCapacity(ctx);
   }
   await ctx.storage.replaceRegistrations(device, distinct, now);
   return new Response(null, { status: 204 });
@@ -116,7 +116,7 @@ export async function deleteRegistrations(
   const token = parseToken(result.token);
   if (token instanceof Rejected) return token.response;
 
-  if (!(await deleteTokenWithinBudget(ctx, token))) return overCapacity(ctx.now());
+  if (!(await deleteTokenWithinBudget(ctx, token))) return overCapacity(ctx);
   return new Response(null, { status: 204 });
 }
 
@@ -138,6 +138,7 @@ async function guardedBody(
   ctx: RequestContext,
 ): Promise<Record<string, unknown> | Rejected> {
   if (!(await ctx.rateLimiter.allow("registration-ip", registrationRateKey(ctx.clientIp)))) {
+    ctx.metrics.record({ kind: "rate-limited", scope: "registration-ip" });
     return new Rejected(
       error(429, "rate_limited", "Too many registration calls.", {
         "retry-after": String(RATE_LIMIT_RETRY_AFTER_SECONDS),

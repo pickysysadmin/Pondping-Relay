@@ -48,7 +48,8 @@ export type RouteContext = Omit<RequestContext, "clientIp"> & { clientIp: string
 /** `Retry-After` on `503 unavailable`, in seconds. */
 export const UNAVAILABLE_RETRY_AFTER = 60;
 
-function unavailable(): Response {
+function unavailable(ctx: RouteContext, cause: "dependency" | "missing-client-ip"): Response {
+  ctx.metrics.record({ kind: "unavailable", cause });
   return error(503, "unavailable", "Temporarily unavailable.", {
     "retry-after": String(UNAVAILABLE_RETRY_AFTER),
   });
@@ -66,7 +67,7 @@ async function dispatch(request: Request, routeCtx: RouteContext): Promise<Respo
   if (!clientIp) {
     // Fail closed. Nothing to leak here: there is no IP, and the path isn't logged.
     console.log("route: error=missing-client-ip");
-    return unavailable();
+    return unavailable(routeCtx, "missing-client-ip");
   }
   const ctx: RequestContext = { ...routeCtx, clientIp };
 
@@ -87,6 +88,6 @@ async function dispatch(request: Request, routeCtx: RouteContext): Promise<Respo
     // A dependency failed (rate limiter, storage). Log the error type only: a message
     // could quote a query or a token (docs/PRIVACY.md, "Logging").
     console.log(`route: error=${e instanceof Error ? e.name : "unknown"}`);
-    return unavailable();
+    return unavailable(ctx, "dependency");
   }
 }

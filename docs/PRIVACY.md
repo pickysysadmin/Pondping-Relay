@@ -60,7 +60,7 @@ exists so that made-up tokens can't push real devices out of the per-poll cap (#
 
 - The relay's own logs contain **counts and status codes only**: never a hash, token,
   message ID or IP address. A poll request logs one line such as
-  `poll: devices=2 capped=false sent=2 failed=0 invalid=0 notForTopic=0 held=0`, and an
+  `poll: devices=2 capped=false sent=2 failed=0 invalid=0 notForTopic=0 held=0 refused=0`, and an
   error logs only its type (`poll: error=Error`), because an error message could quote a
   query or a token (#4). A request that fails because the rate limiter or D1 threw logs
   `route: error=<type>` the same way, and one refused for lack of a client IP logs
@@ -70,6 +70,29 @@ exists so that made-up tokens can't push real devices out of the per-poll cap (#
   topic hash.
 - `wrangler tail` streams live requests, including paths, to whoever runs it. Nothing is
   kept. Use it only for debugging.
+
+## Metrics
+
+So that the relay's limits can raise an alert before users notice missed pushes (#15),
+it writes **event counters** to Workers Analytics Engine (dataset `pondping_relay`;
+`pondping_relay_preview` for the preview Worker). Each data point has the time Cloudflare
+received it and these fields, and no others:
+
+| Event | Written when | Fields |
+|---|---|---|
+| `fan-out` | A poll's fan-out found devices, or failed | Outcome (`pushed`, `no-apns`, `error`) and the counts from the log line: devices, capped, sent, failed, invalid, notForTopic, held, refused |
+| `rate-limited` | A request is answered `429` | The limiter's scope: `poll-ip`, `poll-hash` or `registration-ip` |
+| `over-capacity` | A registration is refused because the day's D1 budget is spent | Nothing else |
+| `unavailable` | A request is answered `503 unavailable` | The cause: `dependency` or `missing-client-ip` |
+
+**Not in a data point:** a hash, token, message ID, IP address, path or anything else
+that could single out a topic, a device or a caller. A poll that finds no devices writes
+nothing. Analytics Engine keeps data points for three months. The exact layout is in
+`src/cloudflare/analytics-metrics.ts`.
+
+One thing does follow from the timing: a `fan-out` point says that *some* topic with that
+many devices got a message at that moment. Without the hash it can't say which, and the
+relay already learns as much from each request it serves (see "Limits of the protection").
 
 ## What third parties can see
 

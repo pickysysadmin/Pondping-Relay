@@ -545,3 +545,44 @@ Hardening from the security audit (run 1). It affects only the preview Worker.
   someone remembering it. RUNBOOK.md still has the manual purge for emptying preview
   early. No code changed, so no test was added: it's the same `scheduled` handler
   production runs, already covered.
+
+## #15 Monitoring and alerting (2026-12-06)
+
+Eric needs to hear about a limit before users notice missed pushes, and Workers Logs is
+off for privacy, so the relay's own log lines can't be the signal.
+
+- **Alerts come from Cloudflare, not from a checker of our own.** The issue proposed a
+  scheduled job on the homelab runner. It isn't needed: the account has the
+  **Custom Alert** notification (`custom_analytics`), on the Free plan, with the SQL API
+  (`events.workersInvocations`, `events.d1Queries`) and Workers Analytics Engine as
+  sources and a threshold trigger (checked through the API, 2026-12-06). Both SQL
+  datasets return data with Workers Observability off. So nothing runs on our side and
+  no extra API token exists. The alerts live in Cloudflare, so a move off Cloudflare
+  would need a replacement (CLAUDE.md, "Portable"); the counters themselves go through
+  a port.
+- **Real-Time Issue and Alert Policy are out.** They belong to Workers Observability,
+  whose dashboard pages stay locked until it's enabled, and enabling it turns on Workers
+  Logs, which would store the topic hash (docs/PRIVACY.md). A Custom Alert on
+  `events.workersInvocations` covers failed invocations instead.
+- **New `Metrics` port** (src/core/ports.ts), on Analytics Engine
+  (src/cloudflare/analytics-metrics.ts), with a test stub. It records what Cloudflare
+  can't see: fan-outs (outcome and counts, including the new `refused`, retries the
+  per-poll APNs budget turned away), 429s by scope, `503 over_capacity` and
+  `503 unavailable` by cause. Counts and names only; Eric approved the fields
+  (docs/PRIVACY.md, "Metrics"). The preview Worker writes to its own dataset so it never
+  trips a production alert.
+- **A poll that finds no devices records nothing.** Analytics Engine on Free takes
+  100,000 data points a day, the same as the Worker's request limit, and unknown-hash
+  polls are most of the noise. The requests alert fires at 70% of the Worker limit, well
+  before the metrics quota matters, and the fix for both is Workers Paid (#7).
+- **Budget-exhausted 503s are their own alert.** The registration budgets (#10, #16)
+  refuse writes well before D1's own limits, so the D1 alerts mostly guard against
+  writes that bypass the budget (polls, the expiry job); `over-capacity` is the one
+  users would notice.
+- **Delivery: email only, at most one per alert per day** (Eric's call). An ntfy alert
+  would reach Eric through this relay, so it could be lost exactly when the relay is the
+  problem. `alert_interval: 24h` on each policy.
+- **Thresholds are starting values**, listed with their queries in RUNBOOK.md,
+  "Monitoring and alerts". The SQL windows are a rolling 24 h, not the UTC day the limits
+  reset on; a rolling window always covers today's usage so far, so it can only fire
+  early, never late (apart from sampling).

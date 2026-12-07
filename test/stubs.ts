@@ -7,6 +7,8 @@ import type {
   ApnsSender,
   BudgetCount,
   Device,
+  MetricEvent,
+  Metrics,
   RateLimiter,
   RateLimitScope,
   SendOptions,
@@ -107,6 +109,15 @@ export class StubRateLimiter implements RateLimiter {
   }
 }
 
+/** Keeps every recorded event. */
+export class StubMetrics implements Metrics {
+  events: MetricEvent[] = [];
+
+  record(event: MetricEvent) {
+    this.events.push(event);
+  }
+}
+
 /** Answers every send with `result`; records every call. */
 export class StubApnsSender implements ApnsSender {
   result: ApnsResult = { kind: "sent" };
@@ -121,6 +132,7 @@ export class StubApnsSender implements ApnsSender {
 export function stubContext(now = 1_800_000_000): RequestContext & {
   storage: MemoryStorage;
   rateLimiter: StubRateLimiter;
+  metrics: StubMetrics;
   apns: StubApnsSender;
   deferred: Promise<unknown>[];
   /** Waits for everything passed to `defer` so far. */
@@ -130,6 +142,7 @@ export function stubContext(now = 1_800_000_000): RequestContext & {
   return {
     storage: new MemoryStorage(),
     rateLimiter: new StubRateLimiter(),
+    metrics: new StubMetrics(),
     apns: new StubApnsSender(),
     now: () => now,
     clientIp: "192.0.2.1",

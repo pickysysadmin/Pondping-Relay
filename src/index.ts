@@ -2,6 +2,7 @@
 // the core (src/core/), which must stay free of Cloudflare APIs (CLAUDE.md, "Portable").
 // Cloudflare implementations of the ports in src/core/ports.ts are in src/cloudflare/.
 
+import { AnalyticsEngineMetrics } from "./cloudflare/analytics-metrics.ts";
 import { apnsSender, type Secrets } from "./cloudflare/apns-sender.ts";
 import { D1Storage } from "./cloudflare/d1-storage.ts";
 import { WorkersRateLimiter } from "./cloudflare/rate-limiter.ts";
@@ -15,6 +16,7 @@ function relayContext(env: RelayEnv, now: () => number): RelayContext {
   return {
     storage: new D1Storage(env.DB),
     rateLimiter: new WorkersRateLimiter(env),
+    metrics: new AnalyticsEngineMetrics(env.METRICS),
     apns: apnsSender(env),
     now,
   };
