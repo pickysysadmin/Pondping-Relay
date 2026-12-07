@@ -182,7 +182,7 @@ that has Account Analytics Read:
 ```sh
 curl -s "https://api.cloudflare.com/client/v4/accounts/$ACCOUNT_ID/analytics_engine/sql" \
   -H "Authorization: Bearer $TOKEN" \
-  --data "SELECT blob1, blob2, SUM(_sample_interval) AS n FROM pondping_relay
+  --data "SELECT blob1, blob2, SUM(_sample_interval) AS value FROM pondping_relay
           WHERE timestamp > NOW() - INTERVAL '1' DAY GROUP BY blob1, blob2"
 ```
 
@@ -193,21 +193,55 @@ Custom Alert; not under Workers Observability, which stays disabled). Each sends
 Eric and re-alerts at most once a day (`alert_interval` 24h). Threshold trigger, run
 every 15 minutes. Windows are a rolling 24 h: that can only fire early compared with
 the UTC-day limits, never late. The thresholds are starting values; tune them here.
+Cloudflare requires each query to return one numeric column named `value`, and the SQL
+API queries to name the account (`accountTag`). Created through the API
+(`POST /accounts/{account_id}/alerting/v3/policies`, `alert_type` `custom_analytics`,
+the query in `filters.selectors`); they're listed under the account's Notifications.
 
-| Alert | Source | Query | Fires when |
-|---|---|---|---|
-| Worker requests near the Free limit | SQL API | `SELECT count() AS requests FROM events.workersInvocations WHERE timestamp >= NOW() - INTERVAL '1' DAY` | `>= 70000` (70% of 100k, account-wide: preview counts too) |
-| Worker invocations failing | SQL API | `SELECT count() AS failed FROM events.workersInvocations WHERE scriptName = 'pondping-relay' AND status != 'success' AND timestamp >= NOW() - INTERVAL '1' DAY` | `>= 1` (exceptions, exceeded CPU or memory) |
-| D1 rows written near the Free limit | SQL API | `SELECT sum(rowsWritten) AS rows_written FROM events.d1Queries WHERE timestamp >= NOW() - INTERVAL '1' DAY` | `>= 70000` |
-| D1 rows read near the Free limit | SQL API | `SELECT sum(rowsRead) AS rows_read FROM events.d1Queries WHERE timestamp >= NOW() - INTERVAL '1' DAY` | `>= 3500000` |
-| Fan-out capped | Analytics Engine | `SELECT SUM(_sample_interval) AS capped FROM pondping_relay WHERE blob1 = 'fan-out' AND double2 > 0 AND timestamp > NOW() - INTERVAL '1' DAY` | `> 0` |
-| APNs retries refused | Analytics Engine | `SELECT SUM(_sample_interval * double8) AS refused FROM pondping_relay WHERE blob1 = 'fan-out' AND timestamp > NOW() - INTERVAL '1' DAY` | `> 0` |
-| Relay refusing or failing | Analytics Engine | `SELECT SUM(_sample_interval) AS n FROM pondping_relay WHERE (blob1 IN ('over-capacity', 'unavailable') OR (blob1 = 'fan-out' AND blob2 IN ('error', 'no-apns'))) AND timestamp > NOW() - INTERVAL '1' DAY` | `> 0` |
-| APNs sends failing | Analytics Engine | `SELECT SUM(_sample_interval * double4) AS failed FROM pondping_relay WHERE blob1 = 'fan-out' AND timestamp > NOW() - INTERVAL '1' DAY` | `>= 20` |
-| Rate limits hit | Analytics Engine | `SELECT SUM(_sample_interval) AS n FROM pondping_relay WHERE blob1 = 'rate-limited' AND timestamp > NOW() - INTERVAL '1' DAY` | `> 100` |
+Cloudflare allows **5 Custom Alerts per account**, so the checks are merged into four
+alerts, leaving one slot free. Each check keeps its own threshold inside the query.
 
-The Analytics Engine alerts can only be created once the dataset exists, after the first
-deploy with #15 has written a data point (a `429` or any poll for a registered topic).
+| Alert | Source | Fires when (rolling 24 h) |
+|---|---|---|
+| Pondping relay: Worker requests near the Free limit | SQL API | 70,000 requests or more, account-wide (preview counts too) |
+| Pondping relay: Worker invocations failing | SQL API | any `pondping-relay` invocation whose `status` isn't `success` (exception, exceeded CPU or memory) |
+| Pondping relay: D1 near a Free daily limit | SQL API | 70,000 rows written or 3.5 million rows read |
+| Pondping relay: needs attention | Analytics Engine | any capped fan-out, refused APNs retry, `over-capacity`, `unavailable`, fan-out `error` or `no-apns`; or 20+ failed APNs sends; or 100+ 429s |
+
+The queries, as created (`<account id>` is the account ID):
+
+```sql
+-- Worker requests near the Free limit (value >= 70000)
+SELECT count() AS value FROM events.workersInvocations
+WHERE accountTag = '<account id>' AND timestamp >= NOW() - INTERVAL '1' DAY
+
+-- Worker invocations failing (value >= 1)
+SELECT count() AS value FROM events.workersInvocations
+WHERE accountTag = '<account id>' AND scriptName = 'pondping-relay'
+  AND status != 'success' AND timestamp >= NOW() - INTERVAL '1' DAY
+
+-- D1 near a Free daily limit (value >= 1)
+SELECT IF(sum(rowsWritten) >= 70000, 1, 0) + IF(sum(rowsRead) >= 3500000, 1, 0) AS value
+FROM events.d1Queries
+WHERE accountTag = '<account id>' AND timestamp >= NOW() - INTERVAL '1' DAY
+
+-- needs attention (value > 0), Analytics Engine dataset pondping_relay
+SELECT
+    SUM(IF(blob1 = 'fan-out' AND double2 > 0, _sample_interval * 1.0, 0.0))      -- capped
+  + SUM(IF(blob1 = 'fan-out', _sample_interval * double8, 0.0))                  -- refused
+  + SUM(IF(blob1 IN ('over-capacity', 'unavailable')
+           OR (blob1 = 'fan-out' AND blob2 IN ('error', 'no-apns')),
+           _sample_interval * 1.0, 0.0))                                         -- refusing or failing
+  + IF(SUM(IF(blob1 = 'fan-out', _sample_interval * double4, 0.0)) >= 20, 1.0, 0.0)  -- APNs failed
+  + IF(SUM(IF(blob1 = 'rate-limited', _sample_interval * 1.0, 0.0)) > 100, 1.0, 0.0) -- 429s
+  AS value
+FROM pondping_relay WHERE timestamp > NOW() - INTERVAL '1' DAY
+```
+
+The Analytics Engine SQL wants both branches of `IF()` the same type, hence the `1.0`
+and `0.0`; the SQL API has no `greatest()`, hence the sum of two `IF()`s. When "needs
+attention" fires, run the breakdown query above (`GROUP BY blob1, blob2`, plus
+`SUM(_sample_interval * double4)` for failed sends) to see which check tripped.
 
 ### What an alert means, and what to do first
 
@@ -218,21 +252,21 @@ deploy with #15 has written a data point (a `429` or any poll for a registered t
   `npx wrangler tail --format pretty --status error` (see "Viewing logs").
 - **D1 near a limit:** see "Free-plan limits" below. With the registration budgets in
   place this should mean something other than registrations is writing or reading.
-- **Fan-out capped:** some topic has more than 40 devices, so devices past the cap miss
+- **Needs attention, capped:** some topic has more than 40 devices, so devices past the cap miss
   messages (and since #8, a new device on such a topic gets nothing). Raise
   `MAX_DEVICES_PER_POLL` with #7.
-- **APNs retries refused:** APNs was failing during a fan-out and the per-poll request
+- **Needs attention, refused:** APNs was failing during a fan-out and the per-poll request
   budget ran out, so some sends weren't retried. Usually an APNs incident; if it
   persists, check the failed alert and the APNs key.
-- **Relay refusing or failing:** `over-capacity` is the registration budget spent for
+- **Needs attention, refusing or failing:** `over-capacity` is the registration budget spent for
   the day (see "Registration budget"); `unavailable`/`dependency` and fan-out `error`
   mean D1 or the rate limiter threw, typically a spent D1 quota; `no-apns` means the
   `APNS_KEY` secret is missing (see "Secrets"); `missing-client-ip` shouldn't happen
   behind Cloudflare at all. Query by `blob2` (above) to see which.
-- **APNs sends failing:** usually the key (revoked, wrong ID) or an APNs outage. Check
+- **Needs attention, APNs failed:** usually the key (revoked, wrong ID) or an APNs outage. Check
   Apple's system status, then the key (see "Rotating the APNs key"). Every push
   answering `DeviceTokenNotForTopic` shows up as `held` instead (see "Viewing logs").
-- **Rate limits hit:** break it down by `blob2`. `poll-ip` means one ntfy server is
+- **Needs attention, 429s:** break it down by `blob2`. `poll-ip` means one ntfy server is
   sending too much; `poll-hash` a busy or abused topic (#9); `registration-ip` many
   devices behind one address (CGNAT) or abuse.
 

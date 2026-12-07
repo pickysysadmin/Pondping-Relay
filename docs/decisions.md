@@ -582,6 +582,11 @@ off for privacy, so the relay's own log lines can't be the signal.
 - **Delivery: email only, at most one per alert per day** (Eric's call). An ntfy alert
   would reach Eric through this relay, so it could be lost exactly when the relay is the
   problem. `alert_interval: 24h` on each policy.
+- **Four alerts, not nine.** The account allows at most 5 Custom Alerts (API error
+  17204, found while creating them). The two D1 checks are one alert, and the five
+  relay-counter checks are one "needs attention" alert with each threshold kept inside
+  the query, leaving a slot free. The email then says only that something tripped; the
+  breakdown query in RUNBOOK.md says what.
 - **Thresholds are starting values**, listed with their queries in RUNBOOK.md,
   "Monitoring and alerts". The SQL windows are a rolling 24 h, not the UTC day the limits
   reset on; a rolling window always covers today's usage so far, so it can only fire
