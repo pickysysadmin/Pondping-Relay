@@ -20,6 +20,14 @@ concurrency:
   group: deploy-production
   cancel-in-progress: false
 
+# The runner exports the job token to every step as GITHUB_TOKEN and FORGEJO_TOKEN, and
+# it can push to this repo. A job-level env: doesn't override them, so every run: step's
+# shell drops both before running anything from node_modules. Same flags as the default
+# bash shell. A step that sets its own shell: loses this (docs/decisions.md, #19).
+defaults:
+  run:
+    shell: env -u GITHUB_TOKEN -u FORGEJO_TOKEN bash --noprofile --norc -eo pipefail {0}
+
 jobs:
   test:
     runs-on: ubuntu-24.04

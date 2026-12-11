@@ -724,3 +724,19 @@ token into `.git/config`, where code run by `npm ci`, `npm test` or wrangler cou
   runs git, so nothing needs it.
 - **No `permissions:` block.** Forgejo's docs say the `permissions` key is ignored. It
   would read as a restriction that isn't enforced, so it's left out.
+- **The token was still in every step's environment.** A probe on a throwaway branch
+  (2026-12-11, runs 548–555, branch deleted) found that the runner exports the job token
+  to every `run:` step as `GITHUB_TOKEN` and `FORGEJO_TOKEN`. Both could push: a
+  `git push --dry-run` with each was accepted, and one with no credentials was refused.
+  This also confirms the owner check on the instance. `ACTIONS_RUNTIME_TOKEN` is a
+  different token and can't push; the two `ACTIONS_ID_TOKEN_*` variables are empty.
+  So `persist-credentials: false` alone didn't close the finding.
+- **Both workflows set `defaults.run.shell`** to
+  `env -u GITHUB_TOKEN -u FORGEJO_TOKEN bash --noprofile --norc -eo pipefail {0}`. The
+  probe showed that with it a step and its children see neither variable, that no other
+  process in the job container holds them (PID 1 is a bare `tail`), and that `set -e`
+  and `pipefail` still apply. A job-level `env:` setting both to `""` was tried first
+  and didn't work: the runner's values win. Actions (`checkout`, `setup-node`) still
+  get the token, but they're pinned by SHA and run no dependency code.
+- **A step that sets its own `shell:` bypasses this.** None does; a new one must not
+  without the same `env -u`.
