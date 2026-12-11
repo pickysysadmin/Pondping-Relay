@@ -632,10 +632,13 @@ limit what a compromised dependency, a moved tag or two quick pushes could do.
   Worker fails once, until `wrangler secret put` (RUNBOOK.md, "First production
   deploy"). The app doesn't call `/health`, so its contract change needs no app issue.
 - **The CI token loses Workers Tail (read).** Deploys never tail, and tail streams
-  request paths, which carry topic hashes. Eric removes it from the live token in the
-  dashboard; until then the RUNBOOK lists the intended set.
+  request paths, which carry topic hashes. Removed from the live token by Eric
+  (2026-12-11).
 - **Owner checks (2026-12-06).** Through the API, `main` has **no branch protection**
   (`GET /repos/eric/Pondping-Relay/branch_protections` → `[]`). The repo is private with
   no forks. Forgejo's docs say a `pull_request` workflow from a fork gets no secrets and
   a read-only token, and neither workflow uses `pull_request_target`, so fork PRs can't
   reach the Cloudflare token.
+- **`main` stays unprotected** (Eric's call, 2026-12-11). He is the only contributor and
+  pushes to `main` directly, so protection would guard against nobody. If the repo is
+  mirrored to GitHub, outside PRs get reviewed before anything is merged.
