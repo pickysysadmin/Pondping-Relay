@@ -608,7 +608,9 @@ limit what a compromised dependency, a moved tag or two quick pushes could do.
   `npm ci --ignore-scripts`, which would also skip workerd's and esbuild's own install
   steps, and leaves every package's code free to run, as `wrangler` does in those two
   steps. The env lines are written out twice rather than through a YAML anchor, because
-  Forgejo's support for anchors isn't documented.
+  Forgejo's support for anchors isn't documented. **Superseded in part by #18:** scoping
+  alone left an install script free to plant code for the credentialed steps, so
+  install scripts are now limited to an allow-list as well.
 - **`concurrency: deploy-production`, `cancel-in-progress: false`**, workflow-level in
   `deploy.yml`. Forgejo's docs (17.x, read 2026-12-06) say that without the key a new
   push *cancels* the running invocation of the same workflow, which could stop a deploy
@@ -674,3 +676,34 @@ limit what a compromised dependency, a moved tag or two quick pushes could do.
   worked out from how the steps interact; it hasn't been run, since no rotation is due.
 - **The smoke test doesn't retry.** The preview health check before it already retries
   until the hostname answers.
+
+## #18 Install scripts limited to an allow-list (2026-12-11)
+
+From the 2026-12-11 security audit (run 2). #11 kept the Cloudflare secrets away from
+`npm ci`, but its install scripts ran in the same workspace as the later wrangler steps.
+Any package in the lockfile, test-only ones included, could rewrite
+`node_modules/wrangler` or `.bin/wrangler`, and that code would then run with the token.
+
+- **All three jobs install with `npm ci --ignore-scripts`, then
+  `npm rebuild esbuild workerd`.** Those are the only packages in the lockfile with
+  install scripts that matter, and both belong to wrangler's tree, which #11 already
+  trusts with the token. The test and CI jobs hold no secrets, but they use the same
+  install so the tests cover what the deploy job installs. The deploy job never runs
+  test-only code, so with scripts off that code is on disk there but doesn't execute.
+  Checked locally on 2026-12-11 (npm 11.21): typecheck, 184 tests and
+  `wrangler deploy --dry-run` pass on this install.
+- **The alternative was rejected:** a separate install of only wrangler's tree for the
+  credentialed steps. That means a second lockfile or an unlocked install. The
+  allow-list gets the same effect for the deploy job with two lines.
+- **`allowScripts` in `package.json`** allows `esbuild` and `workerd` and denies
+  `fsevents`. npm 12 (2026-07-08) blocks dependency install scripts unless that field
+  allows them, and npm 11.21 warns about any it doesn't cover. The runner's npm comes
+  with Node 22 (npm 10), which ignores the field, so the workflows don't rely on it.
+  It keeps `npm rebuild` working if the runner moves to npm 12, and it applies the same
+  policy to local installs. Entries are name-only (`--no-allow-scripts-pin`), not
+  pinned to versions, because workerd releases almost weekly. Name-only grants no more
+  trust than `npm rebuild esbuild workerd`, which also matches by name.
+- **fsevents is denied.** It's macOS-only, an optional dependency of wrangler and of
+  vite (under vitest), and installs on the Mac but not on the Linux runner. Its
+  implicit install script is a `node-gyp rebuild`, and the package already ships a
+  prebuilt `fsevents.node`.

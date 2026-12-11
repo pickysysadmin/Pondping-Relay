@@ -30,7 +30,9 @@ jobs:
       - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
         with:
           node-version: 22
-      - run: npm ci
+      # Same install as the deploy job and ci.yml, so the tests cover it (#18).
+      - run: npm ci --ignore-scripts
+      - run: npm rebuild esbuild workerd
       - run: npm run typecheck
       - run: npm test
 
@@ -44,10 +46,13 @@ jobs:
       - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
         with:
           node-version: 22
-      # No Cloudflare credentials in this step, so a dependency's install script can't
-      # read them (#11). Only the wrangler steps below get them, and only the smoke test
-      # gets TEST_PUSH_SECRET.
-      - run: npm ci
+      # No Cloudflare credentials in this step (#11). Only the wrangler steps below get
+      # them, and only the smoke test gets TEST_PUSH_SECRET. Those steps run code from
+      # node_modules, so no install script may run except the two allow-listed ones
+      # (esbuild, workerd: wrangler's own tree). Otherwise any package in the lockfile,
+      # even a test-only one, could rewrite wrangler before it gets the token (#18).
+      - run: npm ci --ignore-scripts
+      - run: npm rebuild esbuild workerd
 
       # Preview first (#17). Any failure here stops the run before production is touched.
       # Migrations first, so new code never runs against an old schema.

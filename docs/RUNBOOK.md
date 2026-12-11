@@ -8,7 +8,8 @@ why things are the way they are, `docs/decisions.md`.
 
 Every push to `main` runs `.forgejo/workflows/deploy.yml` on the Forgejo runner:
 
-1. `npm ci`, `npm run typecheck` and `npm test`. A failure stops the run here.
+1. `npm ci --ignore-scripts`, `npm rebuild esbuild workerd`, `npm run typecheck` and
+   `npm test`. A failure stops the run here.
 2. **Preview** (#17): `npm run db:migrate:preview`, `npm run deploy:preview`, then the
    same health check as step 5 against `pondping-relay-preview.pickysysadmin.ca`.
 3. **APNs smoke test:** `POST /v1/test-push` on preview with a made-up 64-hex sandbox
@@ -33,8 +34,14 @@ Deploys run one at a time, in push order (`concurrency: deploy-production`): a p
 while a deploy runs waits for it rather than racing or cancelling it.
 
 Only the migrate and deploy steps get the Cloudflare secrets, and only the smoke test gets
-`TEST_PUSH_SECRET`; `npm ci` gets neither, so a dependency's install script can't read
-them. `actions/checkout` and
+`TEST_PUSH_SECRET`; the install steps get neither. That alone doesn't protect the
+secrets: an install script could rewrite `node_modules/wrangler` for a later step to run
+with the token. So the install runs with `--ignore-scripts`, and only esbuild's and
+workerd's install scripts run afterwards, through `npm rebuild esbuild workerd`.
+`allowScripts` in `package.json` names the same two for npm 12 and local installs. A new
+package's install script is skipped. If the package needs it, the tests or the deploy
+fail. Review the package, then add it to both the rebuild line (all three
+places in the two workflows) and `allowScripts` (#18). `actions/checkout` and
 `actions/setup-node` are pinned to commit SHAs (tag in a comment). To update one, resolve
 the new tag with `git ls-remote https://data.forgejo.org/actions/<name> refs/tags/<tag>`,
 check GitHub gives the same SHA, and change both workflows.
