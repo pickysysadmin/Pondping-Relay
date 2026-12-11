@@ -71,9 +71,10 @@ curl -i http://localhost:8787/health
 
 Forgejo Actions (`.forgejo/workflows/`) type-checks and tests every pull request and
 branch. A push to `main` runs the tests, then applies D1 migrations and deploys
-production. A failing test stops the deploy. The repo needs the `CLOUDFLARE_API_TOKEN` and
-`CLOUDFLARE_ACCOUNT_ID` Actions secrets; how to create the token is in
-[docs/RUNBOOK.md](docs/RUNBOOK.md). The preview Worker isn't deployed by CI.
+production. Before production, it migrates and deploys the preview Worker and sends it an
+APNs smoke test; a failing test or a failure on preview stops the deploy. The repo needs
+the `CLOUDFLARE_API_TOKEN`, `CLOUDFLARE_ACCOUNT_ID` and `TEST_PUSH_SECRET` Actions
+secrets; how to create the token is in [docs/RUNBOOK.md](docs/RUNBOOK.md).
 
 ### APNs doesn't work locally
 
@@ -87,6 +88,7 @@ pushes are tested from the preview Worker below.
 `pondping-relay-preview` (`env.preview` in `wrangler.jsonc`) is a second Worker on
 `https://pondping-relay-preview.pickysysadmin.ca`, with its own D1 and the same daily expiry cron. It's the
 only Worker with `TEST_PUSH_SECRET`, which turns on `POST /v1/test-push` (docs/API.md).
+CI deploys it on every push to `main`, before production (#17).
 
 One-time setup, after creating the APNs key in the Developer portal (Keys → APNs,
 "Sandbox & Production"; put its key ID in `APNS_KEY_ID` in both places in
@@ -97,8 +99,10 @@ npx wrangler d1 create pondping-relay-preview   # paste the id into env.preview
 npx wrangler d1 migrations apply pondping-relay-preview --env preview --remote
 npx wrangler deploy --env preview
 npx wrangler secret put APNS_KEY --env preview < ~/Downloads/AuthKey_<KEYID>.p8
-openssl rand -hex 32 | tee /dev/stderr | npx wrangler secret put TEST_PUSH_SECRET --env preview
 ```
+
+Then make `TEST_PUSH_SECRET` and put it on the preview Worker **and** in the Forgejo
+repo's Actions secrets (docs/RUNBOOK.md, "Secrets: what lives where").
 
 `wrangler secret put` takes the secret's *name*; the value comes from stdin. Production
 gets `APNS_KEY` the same way without `--env preview`, and never gets `TEST_PUSH_SECRET`.

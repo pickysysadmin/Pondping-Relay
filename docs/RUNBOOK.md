@@ -9,16 +9,32 @@ why things are the way they are, `docs/decisions.md`.
 Every push to `main` runs `.forgejo/workflows/deploy.yml` on the Forgejo runner:
 
 1. `npm ci`, `npm run typecheck` and `npm test`. A failure stops the run here.
-2. `npm run db:migrate`: applies new files in `migrations/` to the production D1.
-3. `npm run deploy`: `wrangler deploy`, which also syncs the custom domain and cron.
-4. `GET /health` on the production hostname must answer `200` with `"status":"ok"`
+2. **Preview** (#17): `npm run db:migrate:preview`, `npm run deploy:preview`, then the
+   same health check as step 5 against `pondping-relay-preview.pickysysadmin.ca`.
+3. **APNs smoke test:** `POST /v1/test-push` on preview with a made-up 64-hex sandbox
+   token. It passes only on `{"result":{"kind":"invalid-token",…}}`: APNs accepted the
+   provider JWT and rejected only the token. A failure in steps 2–3 stops the run before
+   production is touched. What a failure means:
+   - `401`: the Forgejo `TEST_PUSH_SECRET` and the preview Worker's differ.
+   - `404`: the preview Worker has no `TEST_PUSH_SECRET`.
+   - `503`: the preview Worker has no `APNS_KEY`.
+   - `failed` with `403` (`InvalidProviderToken` and the like): wrong or revoked key, key
+     ID or team, or a rotation half done (below).
+   - `sent`: shouldn't happen with a made-up token; look into it.
+
+   It checks preview's copy of `APNS_KEY`, not production's. Both should hold the same
+   key (#14), but each is put separately.
+4. `npm run db:migrate`: applies new files in `migrations/` to the production D1.
+5. `npm run deploy`: `wrangler deploy`, which also syncs the custom domain and cron.
+6. `GET /health` on the production hostname must answer `200` with `"status":"ok"`
    (it probes D1) and `"apns":"configured"` (the `APNS_KEY` secret is set).
 
 Deploys run one at a time, in push order (`concurrency: deploy-production`): a push made
 while a deploy runs waits for it rather than racing or cancelling it.
 
-Only the `db:migrate` and `deploy` steps get the Cloudflare secrets; `npm ci` doesn't, so
-a dependency's install script can't read them. `actions/checkout` and
+Only the migrate and deploy steps get the Cloudflare secrets, and only the smoke test gets
+`TEST_PUSH_SECRET`; `npm ci` gets neither, so a dependency's install script can't read
+them. `actions/checkout` and
 `actions/setup-node` are pinned to commit SHAs (tag in a comment). To update one, resolve
 the new tag with `git ls-remote https://data.forgejo.org/actions/<name> refs/tags/<tag>`,
 check GitHub gives the same SHA, and change both workflows.
@@ -29,12 +45,14 @@ Migrations run before the new code goes out, so a migration must keep working wi
 Worker version that's still live (add columns or tables, don't rename or drop them in the
 same deploy).
 
-CI migrates only the production D1. Before deploying the preview Worker, apply any new
-migrations to its database too:
+CI migrates both D1s, each just before its Worker deploys. To deploy preview by hand (a
+branch you want to try before merging), migrate first:
 
 ```sh
-npx wrangler d1 migrations apply pondping-relay-preview --env preview --remote
+npm run db:migrate:preview && npm run deploy:preview
 ```
+
+The next push to `main` puts preview back on `main`'s code.
 
 ## Secrets: what lives where
 
@@ -43,14 +61,25 @@ npx wrangler d1 migrations apply pondping-relay-preview --env preview --remote
 | `CLOUDFLARE_API_TOKEN` | Forgejo repo → Settings → Actions → Secrets | `deploy.yml` |
 | `CLOUDFLARE_ACCOUNT_ID` | Forgejo repo → Settings → Actions → Secrets | `deploy.yml` |
 | `APNS_KEY` (the `.p8`) | Cloudflare Worker secret (`wrangler secret put`) | the Worker |
-| `TEST_PUSH_SECRET` | Cloudflare, **preview Worker only** | `POST /v1/test-push` |
+| `TEST_PUSH_SECRET` | Cloudflare, **preview Worker only**, and Forgejo Actions secrets | `POST /v1/test-push`; `deploy.yml`'s smoke test |
 
-APNs credentials never go into Forgejo. Production never gets `TEST_PUSH_SECRET`.
+The APNs key (`.p8`) never goes into Forgejo. `TEST_PUSH_SECRET` does (#17), and it isn't
+an APNs credential, but it lets whoever holds it make the preview Worker send pushes, so
+guard it like one. Production never gets `TEST_PUSH_SECRET`.
 
-**`TEST_PUSH_SECRET` must be 256-bit random**, made with `openssl rand -hex 32` (README,
-"test pushes"), never a password you pick. `POST /v1/test-push` has no rate limit or
-lockout, so the secret's length is the only thing that stops guessing. If it may have
-leaked, put a new one the same way; nothing else uses it.
+**`TEST_PUSH_SECRET` must be 256-bit random**, made with `openssl rand -hex 32`, never a
+password you pick. `POST /v1/test-push` has no rate limit or lockout, so the secret's
+length is the only thing that stops guessing. A new one goes in **both places** at once,
+or the next deploy fails its smoke test with `401`:
+
+```sh
+openssl rand -hex 32 > ~/tps && chmod 600 ~/tps
+npx wrangler secret put TEST_PUSH_SECRET --env preview < ~/tps
+# Forgejo repo → Settings → Actions → Secrets → TEST_PUSH_SECRET: paste the contents of ~/tps
+rm ~/tps
+```
+
+If it may have leaked, replace it the same way.
 
 **Preview and production share one APNs key** (decisions.md, #14). A leaked preview
 `APNS_KEY` or `TEST_PUSH_SECRET` is treated like a leaked production key: revoke and
@@ -105,9 +134,8 @@ already resolves that way.
 ## The preview Worker's data
 
 The preview Worker runs the same daily expiry cron as production, so its registrations
-are deleted 60 days after their last refresh. The cron only takes effect when the
-preview is deployed (`npx wrangler deploy --env preview`); CI doesn't deploy it. To
-empty its database sooner, for example after a round of testing:
+are deleted 60 days after their last refresh. CI deploys it on every push to `main`
+(#17). To empty its database sooner, for example after a round of testing:
 
 ```sh
 npx wrangler d1 execute pondping-relay-preview --env preview --remote \
@@ -135,24 +163,42 @@ one, write a new migration.
 
 Apple allows two APNs keys per team, so the old key keeps working while you switch.
 
+The key ID is a var in `wrangler.jsonc` (deployed by CI) and the `.p8` a Worker secret
+(put by hand), so the two can't change together. The order below keeps the deploy's APNs
+smoke test (which runs on preview) passing, and never lets production take the new key ID
+until preview has shown that the new ID and key work together.
+
 1. Developer portal → Keys → new key with APNs, "Sandbox & Production". Note its key ID.
-2. In `wrangler.jsonc`, set `APNS_KEY_ID` to the new ID **in both places** (top level and
-   `env.preview`). Commit and push, and wait for the Deploy run to finish.
-3. Right after it finishes, put the new `.p8`:
+2. Put the new `.p8` on **preview** only:
+
+   ```sh
+   npx wrangler secret put APNS_KEY --env preview < AuthKey_<NEWKEYID>.p8
+   ```
+
+   `secret put` redeploys preview at once, so preview now has the new key under the old
+   key ID and its test pushes fail. That costs nothing; production is untouched.
+3. In `wrangler.jsonc`, set `APNS_KEY_ID` to the new ID **in both places** (top level and
+   `env.preview`). Commit and push. The Deploy run deploys preview (new ID, new key: the
+   smoke test passes), then production (new ID, **old** key).
+4. As soon as the run's production deploy step finishes, put the new `.p8` on production:
 
    ```sh
    npx wrangler secret put APNS_KEY < AuthKey_<NEWKEYID>.p8
-   npx wrangler secret put APNS_KEY --env preview < AuthKey_<NEWKEYID>.p8
-   npx wrangler deploy --env preview   # preview isn't deployed by CI
    ```
 
-   Between steps 2 and 3 the key ID and the key don't match, and APNs rejects pushes
-   (`403 InvalidProviderToken`). Do it at a quiet time and keep the gap short. Missed
-   pushes aren't retried, but the app still fetches those messages on its next refresh.
-4. Send a test push from the preview Worker (README, "test pushes"), then revoke the old
+   Between the production deploy and this step the key ID and the key don't match, and
+   APNs rejects production's pushes (`403 InvalidProviderToken`). Do it at a quiet time
+   and keep the gap short. Missed pushes aren't retried, but the app still fetches those
+   messages on its next refresh.
+5. Send a test push from the preview Worker (README, "test pushes"), then revoke the old
    key in the portal. Delete the `.p8` from your downloads.
 
-If the key leaked, revoke it first and accept the outage until the new one is in.
+If step 3's run fails on preview, production keeps the old ID and old key and still works.
+Fix preview's key and re-run the Deploy run.
+
+If the key leaked, revoke it first and accept the outage until the new one is in. Every
+deploy fails its smoke test from the revocation until step 3, so nothing else ships in
+between.
 
 ## Viewing logs
 

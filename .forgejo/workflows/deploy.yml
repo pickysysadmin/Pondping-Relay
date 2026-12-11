@@ -1,5 +1,7 @@
-# Every push to main: type check and test, then migrate the production D1 and deploy.
-# A failing test stops the run before anything reaches Cloudflare.
+# Every push to main: type check and test; migrate and deploy the preview Worker, check
+# its health and send an APNs smoke test; then migrate the production D1 and deploy.
+# A failing test stops the run before anything reaches Cloudflare, and a failure on
+# preview stops it before production (#17).
 # The tests are repeated here rather than chained from ci.yml, because Forgejo doesn't
 # reliably trigger one workflow from another (docs/decisions.md, #5).
 # Rollback and secrets: docs/RUNBOOK.md.
@@ -43,10 +45,70 @@ jobs:
         with:
           node-version: 22
       # No Cloudflare credentials in this step, so a dependency's install script can't
-      # read them (#11). Only the two wrangler steps below get them.
+      # read them (#11). Only the wrangler steps below get them, and only the smoke test
+      # gets TEST_PUSH_SECRET.
       - run: npm ci
-      # Migrations first, so new code never runs against an old schema. Migrations must
-      # therefore stay backward compatible with the Worker version still running.
+
+      # Preview first (#17). Any failure here stops the run before production is touched.
+      # Migrations first, so new code never runs against an old schema.
+      - run: npm run db:migrate:preview
+        env:
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+      - run: npm run deploy:preview
+        env:
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+      - name: Preview health check
+        # Same check as production's below; DoH because of split DNS.
+        run: |
+          body=$(curl -fsS --doh-url https://cloudflare-dns.com/dns-query \
+            --retry 5 --retry-delay 5 --retry-all-errors \
+            https://pondping-relay-preview.pickysysadmin.ca/health)
+          echo "$body"
+          node -e '
+            const h = JSON.parse(process.argv[1]);
+            if (h.status !== "ok") throw new Error("preview health: status is not ok");
+            if (h.apns !== "configured") throw new Error("preview health: APNS_KEY is not set on preview (docs/RUNBOOK.md)");
+          ' "$body"
+      - name: APNs smoke test
+        # A test push from preview to a made-up sandbox token. invalid-token means APNs
+        # accepted the provider JWT (key, key ID, team) and rejected only the token. Preview
+        # and production share the key (#14), but each Worker has its own copy of the
+        # APNS_KEY secret, so this checks preview's. The secret goes to curl on stdin (a
+        # shell builtin prints it), never on a command line, and no -v, so it isn't echoed.
+        env:
+          TEST_PUSH_SECRET: ${{ secrets.TEST_PUSH_SECRET }}
+        run: |
+          if [ -z "$TEST_PUSH_SECRET" ]; then
+            echo "TEST_PUSH_SECRET isn't set in the Forgejo repo's Actions secrets (docs/RUNBOOK.md)" >&2
+            exit 1
+          fi
+          status=$(printf 'Authorization: Bearer %s\n' "$TEST_PUSH_SECRET" |
+            curl -sS --doh-url https://cloudflare-dns.com/dns-query -H @- \
+              -H 'Content-Type: application/json' \
+              -d '{"token":"5eed5eed5eed5eed5eed5eed5eed5eed5eed5eed5eed5eed5eed5eed5eed5eed","env":"sandbox"}' \
+              -o smoke.json -w '%{http_code}' \
+              https://pondping-relay-preview.pickysysadmin.ca/v1/test-push)
+          node -e '
+            const [status, text] = [process.argv[1], require("fs").readFileSync("smoke.json", "utf8")];
+            console.log(`HTTP ${status} ${text}`);
+            const hint = {
+              "401": "the Forgejo TEST_PUSH_SECRET and the preview Worker secret differ",
+              "404": "the preview Worker has no TEST_PUSH_SECRET",
+              "503": "the preview Worker has no APNS_KEY",
+            }[status];
+            if (hint) throw new Error(`smoke test: ${hint} (docs/RUNBOOK.md)`);
+            if (status !== "200") throw new Error("smoke test: unexpected status");
+            const r = JSON.parse(text).result ?? {};
+            if (r.kind === "failed" && r.status === 403)
+              throw new Error("smoke test: APNs rejected the provider token: wrong or revoked key, key ID or team");
+            if (r.kind !== "invalid-token")
+              throw new Error(`smoke test: expected invalid-token, got ${r.kind}`);
+          ' "$status"
+
+      # Production. Migrations must stay backward compatible with the Worker version
+      # still running.
       - run: npm run db:migrate
         env:
           # Repo Actions secrets. APNS_KEY is not here: it's a Worker secret in Cloudflare.

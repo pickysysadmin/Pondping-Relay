@@ -40,8 +40,9 @@ message from the ntfy server themselves.
   tested from a deployed preview (#3).
 - `npm run types` regenerates `worker-configuration.d.ts` after a binding change. Commit
   the result.
-- Deploys go through Forgejo Actions from #5 on (`npm run db:migrate`, then
-  `npm run deploy`). Setup for newcomers is in `README.md`, and decisions are in
+- Deploys go through Forgejo Actions from #5 on. Each push to `main` migrates and deploys
+  the preview Worker, runs an APNs smoke test against it, then migrates and deploys
+  production (#17). A failure on preview stops the run before production. Setup for newcomers is in `README.md`, and decisions are in
   `docs/decisions.md`.
 
 ## How the work is tracked (two repos)

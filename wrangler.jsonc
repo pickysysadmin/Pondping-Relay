@@ -87,8 +87,9 @@
 		}
 	],
 	// The preview Worker, "pondping-relay-preview", for testing real APNs pushes from a
-	// deployed Worker (#3), since `wrangler dev` can't reach APNs (workerd 4841). Deploy
-	// with `npx wrangler deploy --env preview`. Bindings and vars aren't inherited from
+	// deployed Worker (#3), since `wrangler dev` can't reach APNs (workerd 4841). CI deploys
+	// it before production and runs an APNs smoke test against it (#17); by hand,
+	// `npm run deploy:preview`. Bindings and vars aren't inherited from
 	// the top level, so they're repeated here, with its own database and limiter
 	// namespaces. It inherits the top-level `triggers`, so the 60-day expiry runs here too
 	// (#14). Only this Worker gets the TEST_PUSH_SECRET secret.

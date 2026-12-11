@@ -214,6 +214,7 @@ the **Decisions** section of eric/Pondping#20. Anything here that departs from i
   until the first deploy shows otherwise.
 - **The preview Worker stays a manual deploy** (`wrangler deploy --env preview`). It's
   for one-off APNs tests, and deploying it on every push would only spend requests.
+  *Reversed in #17: CI now deploys preview before production.*
 
 ## #8 Junk registrations and the per-poll cap (2026-12-05)
 
@@ -642,3 +643,34 @@ limit what a compromised dependency, a moved tag or two quick pushes could do.
 - **`main` stays unprotected** (Eric's call, 2026-12-11). He is the only contributor and
   pushes to `main` directly, so protection would guard against nobody. If the repo is
   mirrored to GitHub, outside PRs get reviewed before anything is merged.
+
+## #17 Deploy preview from CI, with an APNs smoke test (2026-12-11)
+
+- **CI deploys the preview Worker before production**, reversing #5. #5's reason didn't
+  hold: a deploy spends none of the Free plan's request budget, and since #14 preview's
+  cron runs whether CI deploys it or not. Kept manual, preview drifted: when this issue
+  started, it ran code from before #11 (no `apns` field in `/health`) and its D1 lacked
+  migrations 0003 and 0004, so `POST /v1/test-push` answered `503 unavailable`. It was
+  migrated and redeployed by hand from `main` (same `src/` and `migrations/`) before the
+  check below.
+- **The smoke test is a test push to a made-up sandbox token** (`5eed…`, 64 hex) on
+  preview, and passes only on `invalid-token`. Confirmed by hand on 2026-12-11 against
+  the redeployed preview: `200 {"result":{"kind":"invalid-token","reason":"BadDeviceToken"}}`,
+  as in #3. The token has no registrations, so the dead-token delete touches no rows. It
+  costs about three preview requests and one APNs subrequest per push, and writes one
+  `invalid-token` event to preview's Analytics Engine dataset (not production's, so the
+  alerts don't see it).
+- **It checks preview's `APNS_KEY`, not production's.** Each Worker has its own copy of
+  the shared key (#14). Production's deploy still only checks that its key is set (#11).
+- **`TEST_PUSH_SECRET` is also a Forgejo Actions secret** (Eric's call, 2026-12-06),
+  given only to the smoke-test step, never to `npm ci` or the wrangler steps. It's sent
+  to curl on stdin from `printf` (a shell builtin), so it never appears on a command line.
+  The old value was rotated on 2026-12-11: a new 256-bit one was put on the preview
+  Worker and in Forgejo at once, because a Worker secret can't be read back to copy.
+- **APNs key rotation reordered** (RUNBOOK.md): new `.p8` on preview first, then the key
+  ID push, then the `.p8` on production. Putting the key ID first, as before, would fail
+  the smoke test and never reach production. In the new order production only gets the
+  new key ID after preview has shown the new ID and key work together. The order is
+  worked out from how the steps interact; it hasn't been run, since no rotation is due.
+- **The smoke test doesn't retry.** The preview health check before it already retries
+  until the hostname answers.
