@@ -707,3 +707,20 @@ Any package in the lockfile, test-only ones included, could rewrite
   vite (under vitest), and installs on the Mac but not on the Linux runner. Its
   implicit install script is a `node-gyp rebuild`, and the package already ships a
   prebuilt `fsevents.node`.
+
+## #19 Checkout no longer leaves the job token on disk (2026-12-11)
+
+From the 2026-12-11 security audit (run 2). `actions/checkout` wrote the automatic job
+token into `.git/config`, where code run by `npm ci`, `npm test` or wrangler could read it.
+
+- **The automatic token can write contents on push.** Forgejo's docs (Actions,
+  "Automatic token") say the token `FORGEJO_TOKEN`/`GITHUB_TOKEN` has write permission to
+  the repository and can push commits. It's read-only only for `pull_request` workflows
+  from a fork. Both workflows here run on `push`, so the audit's condition holds, and with
+  `main` unprotected (#11) a leaked token could push to `main` and the next deploy would
+  ship it. Taken from the docs; not tried against git.pickysysadmin.ca (Forgejo 17.0.3).
+- **Every checkout sets `persist-credentials: false`** (`ci.yml`, both jobs in
+  `deploy.yml`). The token is still used to fetch, then removed. No step after checkout
+  runs git, so nothing needs it.
+- **No `permissions:` block.** Forgejo's docs say the `permissions` key is ignored. It
+  would read as a restriction that isn't enforced, so it's left out.
