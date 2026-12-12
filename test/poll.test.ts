@@ -451,6 +451,11 @@ describe("POST /<hash> rate limiting", () => {
     expect(ctx.deferred).toHaveLength(0);
   });
 
+  // These tests send 60+ requests one after another through the whole Worker, with the real
+  // rate limiter and D1. Vitest's 5 s default is too tight on a busy CI runner (#21), so they
+  // get their own timeout; the global one stays short so other tests still fail fast.
+  const WORKER_LOOP_TIMEOUT_MS = 30_000;
+
   async function workerPoll(hash: string, ip: string, pollId = POLL_ID): Promise<number> {
     const response = await exports.default.fetch(
       pollRequest(hash, { headers: { "x-poll-id": pollId, "cf-connecting-ip": ip } }),
@@ -468,7 +473,7 @@ describe("POST /<hash> rate limiting", () => {
     expect(statuses.at(-1)).toBe(429);
     // The same IP still has a budget for other hashes.
     expect(await workerPoll("e".repeat(64), "203.0.113.1")).toBe(200);
-  });
+  }, WORKER_LOOP_TIMEOUT_MS);
 
   it("doesn't let one caller use up another caller's budget for a hash (#9)", async () => {
     const hash = "d".repeat(64);
@@ -478,7 +483,7 @@ describe("POST /<hash> rate limiting", () => {
     expect(await workerPoll(hash, "203.0.113.9")).toBe(429);
     // The real ntfy server, on another IP, is unaffected.
     expect(await workerPoll(hash, "198.51.100.7")).toBe(200);
-  });
+  }, WORKER_LOOP_TIMEOUT_MS);
 
   it("still pushes for the real server while another caller is over the limit (#9)", async () => {
     const ctx = stubContext();
