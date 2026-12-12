@@ -41,10 +41,13 @@ workerd's install scripts run afterwards, through `npm rebuild esbuild workerd`.
 `allowScripts` in `package.json` names the same two for npm 12 and local installs. A new
 package's install script is skipped. If the package needs it, the tests or the deploy
 fail. Review the package, then add it to both the rebuild line (all three
-places in the two workflows) and `allowScripts` (#18). `actions/checkout` and
-`actions/setup-node` are pinned to commit SHAs (tag in a comment). To update one, resolve
-the new tag with `git ls-remote https://data.forgejo.org/actions/<name> refs/tags/<tag>`,
-check GitHub gives the same SHA, and change both workflows.
+places in the two workflows) and `allowScripts` (#18).
+
+The workflows use no actions (`uses:`); checkout and Node setup are `run:` steps (#22).
+Don't add an action to a job that runs `npm ci`: its post step would run after the
+dependency code with the job token. CI's Node is pinned in `.forgejo/setup-node.sh`. To
+update it, take the new version and its `linux-x64.tar.gz` line from
+`https://nodejs.org/dist/<version>/SHASUMS256.txt` and change both values there.
 
 Pull requests and other branches run only step 1 (`.forgejo/workflows/ci.yml`).
 

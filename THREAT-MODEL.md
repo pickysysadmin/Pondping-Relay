@@ -28,7 +28,7 @@ across every ntfy server and device that uses it, with no accounts. Workers Free
   `verified` bit. Trusted for: judging whether a token is valid for the app's topic.
 - P5 Holder of `TEST_PUSH_SECRET` (operator and the CI smoke-test step): can call `POST /v1/test-push` on the
   preview Worker. Controls: token, env, hash, poll ID of one push. Trusted for: sending test pushes.
-- P6 Dependency and action authors (npm packages, pinned Forgejo actions): their code runs in CI. Trusted for:
+- P6 Dependency authors (npm packages; the Node release, by pinned SHA-256): their code runs in CI. Trusted for:
   build and test only, not for the Cloudflare credentials (decisions #11).
 - P7 Maintainer and CI (Eric, Forgejo Actions on `main`): push to `main` deploys preview then production. Holds the
   Cloudflare API token, `APNS_KEY`, `TEST_PUSH_SECRET`. Trusted for: everything.
@@ -181,12 +181,16 @@ across every ntfy server and device that uses it, with no accounts. Workers Free
 - reached by: P6, P7
 - input: commits to `main`, dependency and action code
 - invariants:
-  - I22 Actions are pinned to commit SHAs. Enforced: `.forgejo/workflows/deploy.yml`, `.forgejo/workflows/ci.yml`.
+  - I22 No job uses an action (`uses:`): checkout and Node setup are `run:` steps, Node is a pinned tarball checked
+    against a pinned SHA-256, and the job token reaches only the checkout step, which runs before `npm ci`. So no
+    step holding the token runs after dependency code (decisions #22). Enforced: `.forgejo/workflows/deploy.yml`,
+    `.forgejo/workflows/ci.yml`, `.forgejo/setup-node.sh`.
   - I23 Cloudflare secrets are given only to the wrangler migrate and deploy steps, never to `npm ci`;
     `TEST_PUSH_SECRET` only to the smoke-test step, on curl's stdin. Enforced: `.forgejo/workflows/deploy.yml`.
   - I24 Deploys run only on push to `main`, after tests, preview before production, one at a time without
     cancelling. Enforced: `.forgejo/workflows/deploy.yml` (`needs: test`, `concurrency`).
-  - I25 No workflow uses `pull_request_target`, and `ci.yml` references no secrets. Enforced: `.forgejo/workflows/ci.yml`.
+  - I25 No workflow uses `pull_request_target`, and `ci.yml` references no secrets (only `github.token`, in the
+    checkout step). Enforced: `.forgejo/workflows/ci.yml`.
 - sinks: `wrangler deploy`, `wrangler d1 migrations apply`.
 
 ## Global invariants

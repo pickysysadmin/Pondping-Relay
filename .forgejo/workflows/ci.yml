@@ -24,15 +24,26 @@ jobs:
     runs-on: ubuntu-24.04
     env:
       WRANGLER_SEND_METRICS: "false"
+    # No actions (uses:) in this job. An action's post step runs after npm test, holds the
+    # job token, and runs files that test code can rewrite. So checkout and Node setup are
+    # run: steps, and no step after npm ci holds the token (docs/decisions.md, #22).
     steps:
-      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
-        # Don't leave the job token in .git/config, where code from node_modules could read
-        # it and push to main. Nothing after checkout uses git credentials (#19).
-        with:
-          persist-credentials: false
-      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
-        with:
-          node-version: 22
+      # The token goes to this step only, as FETCH_TOKEN, and to git only through its
+      # environment config: not in .git/config, not on a command line (#19, #22).
+      - name: Check out the commit
+        env:
+          FETCH_TOKEN: ${{ github.token }}
+        run: |
+          git init -q .
+          git remote add origin "$GITHUB_SERVER_URL/$GITHUB_REPOSITORY.git"
+          auth=$(printf 'x-access-token:%s' "$FETCH_TOKEN" | base64 -w0)
+          GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0=http.extraHeader \
+            GIT_CONFIG_VALUE_0="Authorization: basic $auth" \
+            git fetch -q --depth 1 --no-tags origin "$GITHUB_SHA"
+          git checkout -q --detach FETCH_HEAD
+          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+      - name: Set up Node
+        run: bash .forgejo/setup-node.sh
       # Same install as deploy.yml, though this job holds no secrets (#18).
       - run: npm ci --ignore-scripts
       - run: npm rebuild esbuild workerd

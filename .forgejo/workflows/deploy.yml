@@ -24,6 +24,11 @@ concurrency:
 # it can push to this repo. A job-level env: doesn't override them, so every run: step's
 # shell drops both before running anything from node_modules. Same flags as the default
 # bash shell. A step that sets its own shell: loses this (docs/decisions.md, #19).
+# No job here uses an action (uses:). An action's post step runs after npm test, holds the
+# job token, and runs files that test code can rewrite. So checkout and Node setup are
+# run: steps, and no step after npm ci holds the token. The deploy job follows the same
+# pattern for consistency, though its wrangler steps already hold the Cloudflare token
+# (docs/decisions.md, #22).
 defaults:
   run:
     shell: env -u GITHUB_TOKEN -u FORGEJO_TOKEN bash --noprofile --norc -eo pipefail {0}
@@ -34,14 +39,22 @@ jobs:
     env:
       WRANGLER_SEND_METRICS: "false"
     steps:
-      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
-        # Don't leave the job token in .git/config, where code from node_modules could read
-        # it and push to main. Nothing after checkout uses git credentials (#19).
-        with:
-          persist-credentials: false
-      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
-        with:
-          node-version: 22
+      # The token goes to this step only, as FETCH_TOKEN, and to git only through its
+      # environment config: not in .git/config, not on a command line (#19, #22).
+      - name: Check out the commit
+        env:
+          FETCH_TOKEN: ${{ github.token }}
+        run: |
+          git init -q .
+          git remote add origin "$GITHUB_SERVER_URL/$GITHUB_REPOSITORY.git"
+          auth=$(printf 'x-access-token:%s' "$FETCH_TOKEN" | base64 -w0)
+          GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0=http.extraHeader \
+            GIT_CONFIG_VALUE_0="Authorization: basic $auth" \
+            git fetch -q --depth 1 --no-tags origin "$GITHUB_SHA"
+          git checkout -q --detach FETCH_HEAD
+          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+      - name: Set up Node
+        run: bash .forgejo/setup-node.sh
       # Same install as the deploy job and ci.yml, so the tests cover it (#18).
       - run: npm ci --ignore-scripts
       - run: npm rebuild esbuild workerd
@@ -54,14 +67,22 @@ jobs:
     env:
       WRANGLER_SEND_METRICS: "false"
     steps:
-      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
-        # Don't leave the job token in .git/config, where code from node_modules could read
-        # it and push to main. Nothing after checkout uses git credentials (#19).
-        with:
-          persist-credentials: false
-      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
-        with:
-          node-version: 22
+      # The token goes to this step only, as FETCH_TOKEN, and to git only through its
+      # environment config: not in .git/config, not on a command line (#19, #22).
+      - name: Check out the commit
+        env:
+          FETCH_TOKEN: ${{ github.token }}
+        run: |
+          git init -q .
+          git remote add origin "$GITHUB_SERVER_URL/$GITHUB_REPOSITORY.git"
+          auth=$(printf 'x-access-token:%s' "$FETCH_TOKEN" | base64 -w0)
+          GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0=http.extraHeader \
+            GIT_CONFIG_VALUE_0="Authorization: basic $auth" \
+            git fetch -q --depth 1 --no-tags origin "$GITHUB_SHA"
+          git checkout -q --detach FETCH_HEAD
+          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+      - name: Set up Node
+        run: bash .forgejo/setup-node.sh
       # No Cloudflare credentials in this step (#11). Only the wrangler steps below get
       # them, and only the smoke test gets TEST_PUSH_SECRET. Those steps run code from
       # node_modules, so no install script may run except the two allow-listed ones

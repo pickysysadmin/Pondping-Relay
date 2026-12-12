@@ -190,7 +190,8 @@ the **Decisions** section of eric/Pondping#20. Anything here that departs from i
   instead of being triggered by ci.yml, because Forgejo Actions doesn't reliably support
   chaining workflows (`workflow_run`). So ci.yml skips `main` (`branches-ignore`), and
   `main` isn't tested twice per push.
-- **`runs-on: ubuntu-24.04`** with `actions/setup-node` (Node 22, matching `engines`).
+- **`runs-on: ubuntu-24.04`** with `actions/setup-node` (Node 22, matching `engines`;
+  replaced by a pinned tarball in #22).
   The runner offers `ubuntu-latest`, `ubuntu-24.04`, `ubuntu-22.04` and `ubuntu-20.04`;
   the pinned label means an image upgrade is a deliberate commit. The images are
   glibc-based, which workerd (the test runtime) needs. The repo's `REGISTRY_USER` and
@@ -604,6 +605,7 @@ limit what a compromised dependency, a moved tag or two quick pushes could do.
   and the deploy job holds the Cloudflare token. Both SHAs were checked to be identical
   on data.forgejo.org (Forgejo's default actions mirror) and on GitHub, so the pin works
   whichever one the runner pulls from. How to update them is in RUNBOOK.md.
+  **Superseded by #22:** the workflows no longer use any action.
 - **The Cloudflare secrets are step-scoped**, given only to `db:migrate` and `deploy`, so
   `npm ci`'s lifecycle scripts never see them. That was chosen over
   `npm ci --ignore-scripts`, which would also skip workerd's and esbuild's own install
@@ -738,7 +740,8 @@ token into `.git/config`, where code run by `npm ci`, `npm test` or wrangler cou
   process in the job container holds them (PID 1 is a bare `tail`), and that `set -e`
   and `pipefail` still apply. A job-level `env:` setting both to `""` was tried first
   and didn't work: the runner's values win. Actions (`checkout`, `setup-node`) still
-  get the token, but they're pinned by SHA and run no dependency code.
+  get the token, but they're pinned by SHA and run no dependency code. **Wrong, see
+  #22:** their post steps run after `npm test`, from files that test code can rewrite.
 - **A step that sets its own `shell:` bypasses this.** None does; a new one must not
   without the same `env -u`.
 
@@ -803,3 +806,57 @@ design below on 2026-12-11.
   adds little: an attacker's real tokens would be verified on the victim's hash after
   one push anyway. It would add a write for every (token, hash) pair, and change what
   the verified bit means for every existing row.
+
+## #22 No actions in CI: checkout and Node as run: steps (2026-12-12)
+
+From the 2026-12-12 security audit (run 3). #19 took the job token out of every `run:`
+step, but the actions still got it, and #19 accepted that because they "run no
+dependency code". That was wrong. An action's post step runs when the job ends, after
+`npm test`, in the same container, as root, with the token in its environment. A probe
+(run 560, branch deleted) showed that a `run:` step could rewrite `checkout`'s and
+`setup-node`'s `dist/*.js` under `/var/run/act/actions/` and the `node` that setup-node
+put on PATH, and that a line it appended ran in both post steps with `GITHUB_TOKEN` and
+`FORGEJO_TOKEN` set. Those tokens can push (#19), `main` isn't protected, and
+`deploy.yml` ships `main`. So any test-only package, or a PR's code, could reach
+production.
+
+- **No job uses an action.** Every job (`ci.yml`, and both jobs in `deploy.yml`) now
+  checks out and sets up Node in `run:` steps, so there are no post steps. The rule: no
+  step that holds the job token runs after dependency code. The `deploy` job had no new
+  exposure (its wrangler steps already hold the Cloudflare token), but follows the same
+  pattern so there's one rule to check, not two.
+- **Checkout** is `git init`, `git fetch --depth 1 --no-tags origin $GITHUB_SHA`,
+  `git checkout --detach FETCH_HEAD`, then a check that `HEAD` is `$GITHUB_SHA`. The
+  token is given to that step only, as `FETCH_TOKEN: ${{ github.token }}` (the default
+  shell still drops `GITHUB_TOKEN`/`FORGEJO_TOKEN`), and reaches git as an
+  `Authorization: basic` header through `GIT_CONFIG_COUNT`/`GIT_CONFIG_KEY_0`/
+  `GIT_CONFIG_VALUE_0`: never in `.git/config`, never on a command line. The repo is
+  private, so the fetch needs it.
+- **Node** comes from `.forgejo/setup-node.sh`: the `v22.24.0` `linux-x64.tar.gz` from
+  nodejs.org, checked against a pinned SHA-256 before it's unpacked, its version checked,
+  and added to PATH through `$GITHUB_PATH`. The checksum was taken from nodejs.org's
+  `SHASUMS256.txt` over HTTPS; its signature wasn't checked (no gpg on the Mac). The
+  `.tar.gz` is used rather than `.tar.xz`, so the step doesn't depend on `xz`. setup-node
+  had resolved `22` to the same 22.24.0.
+- **Pull requests:** on this Forgejo (runner v13.3.0), a `pull_request` run has
+  `GITHUB_REF=refs/pull/<n>/head` and `GITHUB_SHA` is the PR's head commit, not a merge
+  commit, and fetching it by SHA works. Seen in the probe below.
+- **Declined: running `npm` as a non-root user** that can't write `/var/run/act` or the
+  Node directory. It would keep the actions, but every step and path would have to get
+  the permissions right, and a new action would bring a new post step.
+- **No shared tool cache.** The audit also claimed the deploy job could reuse a Node from
+  a tool cache that the test job had poisoned (F-2f18c7d5e6). It doesn't hold: the
+  runner is Docker-in-Docker with `docker.gitea.com/runner-images:ubuntu-24.04`, there's
+  no toolcache volume, `valid_volumes` is only `/certs/client`, and every job downloaded
+  Node itself.
+- **Checked after the change** (probe on a throwaway branch and PR #24, 2026-12-12, runs
+  561–564, branch deleted and PR closed). `ci.yml` passed on `push` and `pull_request`
+  (194 tests). A probe job using the same steps showed: Node `v22.24.0` from
+  `/tmp/node-v22.24.0-linux-x64` first on PATH; only `ACTIONS_*` token variables in a
+  later step's environment (`ACTIONS_RUNTIME_TOKEN` set, the two `ACTIONS_ID_TOKEN_*`
+  empty); `.git/config` with the remote URL and no credentials, and no credential or
+  `extraheader` entry in any git config; and no `/var/run/act/actions` directory at all.
+  The job logs list no post step, where run 557's listed `Post actions/setup-node` and
+  `Post actions/checkout` after the tests.
+- **Don't add an action** to a job that runs `npm ci`, `npm test` or wrangler. RUNBOOK.md
+  says the same.
