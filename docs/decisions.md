@@ -834,8 +834,11 @@ production.
   private, so the fetch needs it.
 - **Node** comes from `.forgejo/setup-node.sh`: the `v22.24.0` `linux-x64.tar.gz` from
   nodejs.org, checked against a pinned SHA-256 before it's unpacked, its version checked,
-  and added to PATH through `$GITHUB_PATH`. The checksum was taken from nodejs.org's
-  `SHASUMS256.txt` over HTTPS; its signature wasn't checked (no gpg on the Mac). The
+  and added to PATH through `$GITHUB_PATH`. The checksum is from nodejs.org's
+  `SHASUMS256.txt`, whose detached signature (`SHASUMS256.txt.sig`) was verified with
+  the keyring from nodejs/release-keys: a good signature by
+  `5BE8A3F6C8A5C01D106C0AD820B1A390B168D356` (Antoine du Hamel), a key listed under
+  "Release keys" in nodejs/node's README. The
   `.tar.gz` is used rather than `.tar.xz`, so the step doesn't depend on `xz`. setup-node
   had resolved `22` to the same 22.24.0.
 - **Pull requests:** on this Forgejo (runner v13.3.0), a `pull_request` run has

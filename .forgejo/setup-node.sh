@@ -4,7 +4,8 @@
 # files and a Node binary that test code could rewrite (docs/decisions.md, #22).
 #
 # To update: take the version and the linux-x64.tar.gz line from
-# https://nodejs.org/dist/<version>/SHASUMS256.txt, and change both values below.
+# https://nodejs.org/dist/<version>/SHASUMS256.txt after checking that file's signature
+# (docs/RUNBOOK.md), and change both values below.
 set -euo pipefail
 
 version=v22.24.0

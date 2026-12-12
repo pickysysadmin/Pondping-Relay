@@ -47,7 +47,20 @@ The workflows use no actions (`uses:`); checkout and Node setup are `run:` steps
 Don't add an action to a job that runs `npm ci`: its post step would run after the
 dependency code with the job token. CI's Node is pinned in `.forgejo/setup-node.sh`. To
 update it, take the new version and its `linux-x64.tar.gz` line from
-`https://nodejs.org/dist/<version>/SHASUMS256.txt` and change both values there.
+`https://nodejs.org/dist/<version>/SHASUMS256.txt` and change both values there. Check
+the file's signature first, in a scratch keyring:
+
+```sh
+mkdir -m 700 gnupg
+curl -fsSLO https://github.com/nodejs/release-keys/raw/HEAD/gpg/pubring.kbx
+curl -fsSLO https://nodejs.org/dist/<version>/SHASUMS256.txt
+curl -fsSLO https://nodejs.org/dist/<version>/SHASUMS256.txt.sig
+gpg --no-default-keyring --homedir gnupg --keyring "$PWD/pubring.kbx" \
+  --verify SHASUMS256.txt.sig SHASUMS256.txt
+```
+
+It must say "Good signature", from a key listed under "Release keys" in
+nodejs/node's README. The "not certified" warning is expected in a fresh keyring.
 
 Pull requests and other branches run only step 1 (`.forgejo/workflows/ci.yml`).
 
