@@ -73,7 +73,7 @@ the **Decisions** section of eric/Pondping#20. Anything here that departs from i
     written per month. (#10 later added a global daily write budget; see there.)
 - **`devicesForHash` returns the most recently registered devices first**, so if the
   per-poll cap (#4) bites, the devices left out are the stalest. (#8 puts verified
-  devices ahead of this; see there.)
+  devices ahead of this, and #20 replaced newest-first with a moving window; see there.)
 - **The expiry job runs daily at 04:17 UTC** (moved to 00:07 in #10) (`triggers.crons`) and uses the controller's
   `scheduledTime` as "now", so tests can drive it. A row exactly 60 days old is kept; one
   second older is deleted. It logs only the count of rows removed.
@@ -412,6 +412,7 @@ What changed:
 - **The poll checks the budget once, not once per dead token** (`DeleteGate`), and stops
   deleting after the first refusal. So a poll reads at most 41 rows for its devices plus
   1 for the check, and dead-token reads are charged to the read budget like any other.
+  (#20 raised the lookup to at most 49 rows; see there for the new worst case.)
 - **Sizing: 400,000 reads a day** (`REGISTRATION_READ_BUDGET_PER_DAY`). The aim is that
   reads run out no sooner than the 100k requests a day do, however an attacker splits
   them between polls and registrations. Worst cases per day:
@@ -510,7 +511,7 @@ or annoy APNs.
   too often. This also covers the 50-minute refresh, which raced the same way.
 - **Compare-and-delete.** `Storage.deleteToken(token, notAfter?)` deletes only rows
   with `updated_at <= notAfter`. The poll passes the time just before its
-  `devicesForHash` read, not the time of the APNs answer: the push used the env the read
+  device lookup (`devicesForHash` then; since #20, `updatedAtRanges`), not the time of the APNs answer: the push used the env the read
   returned, so a `PUT` after the read (say, a switch to `production`) hasn't been judged
   by APNs. `<=` as the issue proposed: a `PUT` in the same second as the read can still
   be lost, which the app's next launch repairs. `test-push` passes the time before its
@@ -740,3 +741,65 @@ token into `.git/config`, where code run by `npm ci`, `npm test` or wrangler cou
   get the token, but they're pinned by SHA and run no dependency code.
 - **A step that sets its own `shell:` bypasses this.** None does; a new one must not
   without the same `env -u`.
+
+## #20 A moving window for the per-poll cap (2026-12-12)
+
+The 2026-12-11 security audit (run 2) found two ways left around #8's verified-first
+ranking, both because a capped poll always pushed the same rows: verified first, then
+newest first. Made-up tokens newer than a real device that isn't verified yet took all 40
+slots, and once the day's write budget was spent, APNs's dead-token answers no longer
+deleted them. And someone with 40 or more real, verified tokens could re-register them
+on a victim's hash often enough to always be the newest verified rows. Eric chose the
+design below on 2026-12-11.
+
+- **The window moves from poll to poll** (`devicesToPush`, `src/core/poll.ts`). Verified
+  devices still come first and unverified ones get the slots left (#8). Within each
+  group, the relay picks a random pivot between the group's oldest and newest
+  `updated_at`, and takes rows newest first from the pivot, wrapping round to the
+  group's newest. A group that fits is read whole, so for a hash with 40 devices or
+  fewer nothing changes but the query order. `random() = 0` puts the pivot at the newest
+  row, the window before #20, and the test stub defaults to it.
+- **What it fixes.** No fixed set of rows takes every slot on every poll. A real
+  unverified device behind made-up tokens is pushed on some later poll, and that first
+  accepted push verifies it, so from then on it ranks ahead of all of them. A verified
+  device behind someone's 40 verified tokens gets its share of polls. After 00:00 UTC
+  each poll also sends a different set of made-up tokens to APNs, so they're deleted
+  40 per poll instead of the same 40 every time. Regression tests:
+  `test/poll.test.ts`, "capped fan-out window (#20)".
+- **It's a chance, not a guarantee.** A row's chance grows with the time between it
+  and the rows registered after it: the pivot is a time, not a row, because picking a
+  row uniformly would need a count or an `OFFSET`, and both read every row they skip
+  (#16). Someone who registered a burst right after a real device would shrink that
+  device's chance, but nothing the relay answers shows when a device registered. With
+  many made-up rows spread over time, a device's chance per poll is about 40 in the
+  number of rows. The range is the group's own rows, not the last 60 days: with 60
+  days, a burst in the last hour would leave the pivot before every row almost always,
+  and the window would be newest first again.
+- **Randomness** comes from `crypto.getRandomValues` (web standard, so it carries over to
+  Node or Bun), through an optional `RelayContext.random` that tests set. Nothing is
+  stored or logged: no new column, no new log field (docs/PRIVACY.md).
+- **Storage interface.** `devicesForHash` is gone. `updatedAtRanges(hash)` reads one
+  index entry from each end of each group, and `devicesForHashSlice` reads a range of
+  `registrations_hash_rank` from its newest end. Both are plain SQLite on the existing
+  index (no migration), and the memory stub has the same semantics.
+- **Rows read per poll go up, from 42 to 50 at most.** Measured on local D1: the lookup
+  reads 4 for the ranges, the devices plus one to tell that the cap was reached (41),
+  and one index entry past the end of each slice that runs out before its limit (at
+  most 4 slices); 45 to 47 in the tests, 49 at most, plus 1 for the dead-token budget
+  check. Reading the newest 41 first and then the window would read about 85. #16's
+  worst case becomes 50 × (100k − R/201) + R + 50k + 375k = 5.425M + 0.75 R, which is
+  5.73M at R = 400k, past the 5M a day. Reads could then run out at about 85k–92k
+  requests instead of at 100k or later. That needs every poll aimed at a hash with more
+  than 40 rows, the read budget spent, and the write budget maxed out 60 days earlier.
+  Accepted for now; #7 (Workers Paid) lifts both quotas. If it has to hold on Free, the
+  way back is a lower `MAX_DEVICES_PER_POLL` (32 gives 42 again), not a fixed window.
+- **Declined: deleting dead tokens on the poll path past the budget.** The audit argued
+  their deletes were paid for at registration. They were, but for the expiry delete 60
+  days later, on that day's budget, not today's. #10 gates these deletes so that junk
+  built up over weeks can't all be deleted in one day: one poll can delete 40 tokens of up
+  to 200 rows each, and an unbudgeted day could pass D1's 100k writes and take the whole
+  relay down. The moving window does the draining instead.
+- **Declined: verifying a row only after a push for its own hash.** With the window it
+  adds little: an attacker's real tokens would be verified on the victim's hash after
+  one push anyway. It would add a write for every (token, hash) pair, and change what
+  the verified bit means for every existing row.

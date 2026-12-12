@@ -4,11 +4,16 @@
 import { env, exports } from "cloudflare:workers";
 import { describe, expect, it, vi } from "vitest";
 import { FetchApnsSender } from "../src/core/apns.ts";
-import { APNS_REQUESTS_PER_POLL, MAX_DEVICES_PER_POLL } from "../src/core/limits.ts";
+import {
+  APNS_REQUESTS_PER_POLL,
+  MAX_DEVICES_PER_POLL,
+  REGISTRATION_WRITE_BUDGET_PER_DAY,
+} from "../src/core/limits.ts";
 import { apnsPayload } from "../src/core/payload.ts";
 import { fanOut } from "../src/core/poll.ts";
 import type { Device } from "../src/core/ports.ts";
 import { route } from "../src/core/router.ts";
+import { utcDay } from "../src/core/write-budget.ts";
 import { D1Storage } from "../src/cloudflare/d1-storage.ts";
 import { stubContext, testKey } from "./stubs.ts";
 
@@ -217,7 +222,7 @@ describe("POST /<hash> fan-out", () => {
     const log = vi.spyOn(console, "log").mockImplementation(() => {});
     try {
       await fanOut(ctx, HASH, POLL_ID);
-      ctx.storage.devicesForHash = async () => {
+      ctx.storage.updatedAtRanges = async () => {
         throw new Error(`D1 failed for ${HASH} ${device(0).token}`);
       };
       await fanOut(ctx, HASH, POLL_ID);
@@ -239,6 +244,86 @@ describe("POST /<hash> fan-out", () => {
       expect(await fanOut(ctx, HASH, POLL_ID)).toMatchObject({ devices: 1, sent: 0 });
     } finally {
       log.mockRestore();
+    }
+  });
+});
+
+// The 2026-12-11 audit's two residual cases of #8 (#20). `random: () => 0` is the window
+// before #20, newest first; other values move the pivot back in time.
+describe("POST /<hash> capped fan-out window (#20)", () => {
+  /** Pushes return `sent` for `real` tokens and a dead-token answer for the rest. */
+  function apnsAnswering(ctx: ReturnType<typeof stubContext>, real: Set<string>) {
+    ctx.apns.send = async (d) => {
+      ctx.apns.sent.push([d, apnsPayload(HASH, POLL_ID)]);
+      return real.has(d.token) ? { kind: "sent" } : { kind: "invalid-token" };
+    };
+  }
+
+  async function pushedOn(ctx: ReturnType<typeof stubContext>, random: number) {
+    ctx.apns.sent = [];
+    ctx.random = () => random;
+    const counts = await fanOut(ctx, HASH, POLL_ID);
+    expect(counts).toMatchObject({ devices: MAX_DEVICES_PER_POLL, capped: true });
+    return new Set(ctx.apns.sent.map(([d]) => d.token));
+  }
+
+  it("reaches a real unverified device behind 40 newer made-up tokens, with the write budget spent", async () => {
+    const ctx = stubContext();
+    await register(ctx, 1); // the real device, not yet verified
+    await register(ctx, MAX_DEVICES_PER_POLL, HASH, 1_000_000);
+    const real = device(0).token;
+    apnsAnswering(ctx, new Set([real]));
+    // Spent, so APNs's dead-token answers delete nothing (#10).
+    ctx.storage.budget.set(utcDay(ctx.now()), REGISTRATION_WRITE_BUDGET_PER_DAY);
+
+    // The window before #20: the junk takes every slot, and stays.
+    expect((await pushedOn(ctx, 0)).has(real)).toBe(false);
+    expect(ctx.storage.rows).toHaveLength(MAX_DEVICES_PER_POLL + 1);
+
+    // A later poll's window reaches back past the junk.
+    expect((await pushedOn(ctx, 0.5)).has(real)).toBe(true);
+    expect(ctx.storage.rows.find((r) => r.token === real)!.verified).toBe(true);
+    expect(ctx.storage.rows).toHaveLength(MAX_DEVICES_PER_POLL + 1);
+
+    // Verified now, so it ranks ahead of the junk on every poll.
+    for (const random of [0, 0.25, 0.999]) {
+      expect((await pushedOn(ctx, random)).has(real), `random ${random}`).toBe(true);
+    }
+  });
+
+  it("reaches an older verified device behind 40 newer verified tokens", async () => {
+    const ctx = stubContext();
+    await register(ctx, 1);
+    await register(ctx, MAX_DEVICES_PER_POLL, HASH, 1_000_000);
+    for (const r of ctx.storage.rows) r.verified = true; // real tokens: APNs accepts them all
+    const victim = device(0).token;
+
+    expect((await pushedOn(ctx, 0)).has(victim)).toBe(false);
+    expect((await pushedOn(ctx, 0.5)).has(victim)).toBe(true);
+  });
+
+  it("gives every device of an overflowing group a turn as the pivot moves", async () => {
+    const ctx = stubContext();
+    const count = MAX_DEVICES_PER_POLL + 5;
+    await register(ctx, count); // updated_at 1000 … 1044
+    // All verified, so the first pushes don't lift 40 of them above the rest (#8).
+    for (const r of ctx.storage.rows) r.verified = true;
+    const reached = new Set<string>();
+    for (let i = 0; i < count; i++) {
+      for (const token of await pushedOn(ctx, i / count)) reached.add(token);
+    }
+    expect(reached.size).toBe(count);
+  });
+
+  it("keeps the verified devices that fit and rotates only the unverified ones", async () => {
+    const ctx = stubContext();
+    await register(ctx, 3);
+    for (const r of ctx.storage.rows) r.verified = true;
+    await register(ctx, MAX_DEVICES_PER_POLL, HASH, 100);
+    const verified = [0, 1, 2].map((i) => device(i).token);
+    for (const random of [0, 0.5, 0.999]) {
+      const pushed = await pushedOn(ctx, random);
+      for (const token of verified) expect(pushed.has(token), `random ${random}`).toBe(true);
     }
   });
 });
@@ -323,10 +408,10 @@ describe("POST /<hash> unknown hash", () => {
     let release!: () => void;
     let finished = false;
     const lazy = stubContext();
-    lazy.storage.devicesForHash = async () => {
+    lazy.storage.updatedAtRanges = async () => {
       await new Promise<void>((resolve) => (release = resolve));
       finished = true;
-      return [];
+      return {};
     };
     const response = await route(pollRequest(), lazy);
     expect(response.status).toBe(200);

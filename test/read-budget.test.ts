@@ -101,39 +101,96 @@ describe("the poll query on D1", () => {
       .run();
   }
 
-  it("reads about MAX_DEVICES_PER_POLL rows for a hash with 1,000+ rows, not all of them", async () => {
-    await stuff(H1, 1001);
+  /** fanOut on D1, counting rows read; APNs fails every send, so nothing is written. */
+  async function pollOnD1(random: number) {
     const { db, counter } = countingDb();
-    const found = await new D1Storage(db).devicesForHash(H1, MAX_DEVICES_PER_POLL + 1);
+    const ctx = { ...stubContext(), storage: new D1Storage(db), random: () => random };
+    ctx.apns.result = { kind: "failed", status: 500 };
+    const counts = await fanOut(ctx, H1, "abcDEF123456");
+    // APNs gets no verified bit (#8); in `stuff`, it's every third key.
+    const pushed = ctx.apns.sent.map(([d]) => ({ ...d, verified: parseInt(d.token, 16) % 3 === 0 }));
+    return { counts, read: counter.read, pushed };
+  }
 
-    expect(found).toHaveLength(MAX_DEVICES_PER_POLL + 1);
-    // Before #16 this read 2,002 rows: the whole hash, to sort it.
-    expect(counter.read).toBeLessThanOrEqual(MAX_DEVICES_PER_POLL + 1);
+  /**
+   * The most a poll's lookup reads (#20): one row from each end of both groups, the
+   * devices plus one to tell the cap was reached, and one row past the end of each of
+   * the (at most 4) slices that run out before their limit. Measured on local D1: 45-46
+   * for the 1,001-row hash, 47 for a mixed one.
+   */
+  const POLL_LOOKUP_READS = 4 + MAX_DEVICES_PER_POLL + 1 + 4;
 
-    // Still verified first, then newest first (#8).
-    const verifiedFirst = found.findIndex((d) => !d.verified);
-    expect(verifiedFirst).toBe(-1); // 334 verified rows: the cap holds only verified ones
-    expect(found[0]!.token).toBe(device(999).token); // newest verified (999 % 3 === 0)
-    expect(found[1]!.token).toBe(device(996).token);
+  it.each([1001, 41, 60])(
+    "reads at most POLL_LOOKUP_READS rows for a capped hash with %i rows, wherever the pivot falls",
+    async (count) => {
+      await stuff(H1, count);
+      for (const random of [0, 0.1, 0.5, 0.9, 0.999]) {
+        const { counts, read } = await pollOnD1(random);
+        expect(counts).toMatchObject({ devices: MAX_DEVICES_PER_POLL, capped: true });
+        // Before #16 a poll read the whole hash, twice over, to sort it.
+        expect(read, `random ${random}`).toBeLessThanOrEqual(POLL_LOOKUP_READS);
+      }
+    },
+  );
+
+  it("holds only verified devices when more than the cap are verified (#8), newest first at random 0", async () => {
+    await stuff(H1, 1001); // 334 verified rows
+    for (const random of [0, 0.5, 0.999]) {
+      const { pushed } = await pollOnD1(random);
+      expect(pushed.every((d) => d.verified), `random ${random}`).toBe(true);
+    }
+    const { pushed } = await pollOnD1(0); // the window before #20
+    expect(pushed[0]!.token).toBe(device(999).token); // 999 % 3 === 0
+    expect(pushed[1]!.token).toBe(device(996).token);
   });
 
-  it("puts unverified rows after verified ones, newest first", async () => {
+  it("pushes verified devices, then unverified ones, whole when they fit", async () => {
     await stuff(H1, 4); // keys 0 and 3 verified
-    const found = await new D1Storage(env.DB).devicesForHash(H1, 10);
-    expect(found.map((d) => [d.token, d.verified])).toEqual([
+    const { counts, pushed } = await pollOnD1(0.5);
+    expect(counts).toMatchObject({ devices: 4, capped: false });
+    expect(pushed.map((d) => [d.token, d.verified])).toEqual([
+      [device(0).token, true], // older than the pivot, then wrapping round to the newest
       [device(3).token, true],
-      [device(0).token, true],
-      [device(2).token, false],
       [device(1).token, false],
+      [device(2).token, false],
     ]);
   });
 
-  it("uses the ranked index without a sort", async () => {
+  // The moving window of a poll (#20) reads from the same index.
+  it("reads one row from each end of each group for the updated_at ranges", async () => {
+    await stuff(H1, 1001); // verified: keys 0, 3, …, 999
+    const { db, counter } = countingDb();
+    const storage = new D1Storage(db);
+    expect(await storage.updatedAtRanges(H1)).toEqual({
+      verified: { oldest: 1000, newest: 1999 },
+      unverified: { oldest: 1001, newest: 2000 },
+    });
+    expect(counter.read).toBeLessThanOrEqual(4);
+    expect(await storage.updatedAtRanges("f".repeat(64))).toEqual({});
+  });
+
+  it("reads only the rows a window slice returns, newest first on either side of the pivot", async () => {
+    await stuff(H1, 1001);
+    const { db, counter } = countingDb();
+    const storage = new D1Storage(db);
+    const older = await storage.devicesForHashSlice(H1, true, "older", 1500, MAX_DEVICES_PER_POLL);
+    expect(older).toHaveLength(MAX_DEVICES_PER_POLL);
+    expect(older[0]).toEqual({ ...device(498), verified: true }); // t = 1498
+    expect(older[1]!.token).toBe(device(495).token);
+    const newer = await storage.devicesForHashSlice(H1, false, "newer", 1500, 2);
+    expect(newer.map((d) => [d.token, d.verified])).toEqual([
+      [device(1000).token, false],
+      [device(998).token, false],
+    ]);
+    expect(counter.read).toBeLessThanOrEqual(MAX_DEVICES_PER_POLL + 2);
+  });
+
+  it.each(["<=", ">"])("slices the ranked index without a sort (updated_at %s pivot)", async (op) => {
     const { results } = await env.DB.prepare(
-      `EXPLAIN QUERY PLAN SELECT token, platform, env, verified FROM registrations
-       WHERE hash = ?1 ORDER BY verified DESC, updated_at DESC LIMIT ?2`,
+      `EXPLAIN QUERY PLAN SELECT token, platform, env FROM registrations
+       WHERE hash = ?1 AND verified = ?2 AND updated_at ${op} ?3 ORDER BY updated_at DESC LIMIT ?4`,
     )
-      .bind(H1, 41)
+      .bind(H1, 1, 1500, 40)
       .run<{ detail: string }>();
     const plan = results.map((r) => r.detail).join("\n");
     expect(plan).toContain("registrations_hash_rank");

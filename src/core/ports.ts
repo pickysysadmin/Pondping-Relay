@@ -19,9 +19,15 @@ export interface Device {
   env: ApnsEnv;
 }
 
-/** A device found by `devicesForHash`, with whether APNs has ever accepted a push to it. */
+/** A device found by `devicesForHashSlice`, with whether APNs has ever accepted a push to it. */
 export interface RegisteredDevice extends Device {
   verified: boolean;
+}
+
+/** The oldest and newest `updated_at` of a group of rows, in Unix seconds. */
+export interface UpdatedAtRange {
+  oldest: number;
+  newest: number;
 }
 
 /** One stored registration row of a token, as `registrationsOf` returns it. */
@@ -49,10 +55,23 @@ export interface Storage {
    */
   deleteToken(token: string, notAfter?: number): Promise<void>;
   /**
-   * Devices registered for a hash, at most `limit`: verified ones first, then the most
-   * recently registered (#8).
+   * For each group of a hash's rows, verified and unverified, the oldest and newest
+   * `updated_at` (Unix seconds); a group with no rows is absent. With
+   * `devicesForHashSlice`, it gives the poll's moving window (#20).
    */
-  devicesForHash(hash: string, limit: number): Promise<RegisteredDevice[]>;
+  updatedAtRanges(hash: string): Promise<{ verified?: UpdatedAtRange; unverified?: UpdatedAtRange }>;
+  /**
+   * At most `limit` devices for `hash` whose verified bit is `verified`, most recently
+   * registered first, from one side of `pivot` (Unix seconds): rows last written at or
+   * before it (`"older"`) or after it (`"newer"`). Reads only the rows it returns (#16).
+   */
+  devicesForHashSlice(
+    hash: string,
+    verified: boolean,
+    side: "older" | "newer",
+    pivot: number,
+    limit: number,
+  ): Promise<RegisteredDevice[]>;
   /**
    * Record that APNs accepted a push to `device.token` in `device.env`. Rows for the
    * token in the other env, and unknown tokens, are left alone.

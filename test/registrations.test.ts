@@ -280,7 +280,7 @@ describe("stale cleanup", () => {
 });
 
 describe("D1Storage.devicesForHash", () => {
-  it("returns devices for a hash, most recently registered first, up to the limit", async () => {
+  it("returns a hash's devices from one side of a pivot, most recently registered first, up to the limit", async () => {
     const storage = new D1Storage(env.DB);
     const tokens = ["01", "02", "03"].map((t) => t.repeat(32));
     for (const [i, token] of tokens.entries()) {
@@ -288,11 +288,21 @@ describe("D1Storage.devicesForHash", () => {
     }
     await storage.replaceRegistrations({ token: "04".repeat(32), platform: "macos", env: "production" }, [H3], 200);
 
-    expect(await storage.devicesForHash(H1, 2)).toEqual([
+    expect(await storage.devicesForHashSlice(H1, false, "older", 102, 2)).toEqual([
       { token: tokens[2], platform: "ios", env: "sandbox", verified: false },
       { token: tokens[1], platform: "ios", env: "sandbox", verified: false },
     ]);
-    expect(await storage.devicesForHash("9".repeat(64), 40)).toEqual([]);
+    expect(await storage.devicesForHashSlice(H1, false, "older", 101, 40)).toEqual([
+      { token: tokens[1], platform: "ios", env: "sandbox", verified: false },
+      { token: tokens[0], platform: "ios", env: "sandbox", verified: false },
+    ]);
+    expect(await storage.devicesForHashSlice(H1, false, "newer", 101, 40)).toEqual([
+      { token: tokens[2], platform: "ios", env: "sandbox", verified: false },
+    ]);
+    expect(await storage.devicesForHashSlice(H1, true, "older", 200, 40)).toEqual([]);
+    expect(await storage.devicesForHashSlice("9".repeat(64), false, "older", 200, 40)).toEqual([]);
+    expect(await storage.updatedAtRanges(H1)).toEqual({ unverified: { oldest: 100, newest: 102 } });
+    expect(await storage.updatedAtRanges("9".repeat(64))).toEqual({});
   });
 });
 
@@ -332,16 +342,26 @@ describe("D1Storage verified bit (#8)", () => {
     return results.map((r) => [r.token.slice(0, 2), r.env, r.hash.slice(0, 1), r.verified]);
   }
 
-  it("ranks verified devices ahead of newer unverified ones", async () => {
+  it("keeps verified devices in a group of their own, apart from newer unverified ones", async () => {
     const storage = new D1Storage(env.DB);
     await storage.replaceRegistrations(ios("01".repeat(32)), [H1], 100);
     await storage.replaceRegistrations(ios("02".repeat(32)), [H1], 200);
     await storage.replaceRegistrations(ios("03".repeat(32)), [H1], 300);
     await storage.markVerified(ios("01".repeat(32)));
 
-    expect((await storage.devicesForHash(H1, 2)).map((d) => [d.token.slice(0, 2), d.verified])).toEqual([
-      ["01", true],
+    expect(await storage.updatedAtRanges(H1)).toEqual({
+      verified: { oldest: 100, newest: 100 },
+      unverified: { oldest: 200, newest: 300 },
+    });
+    const slice = async (verified: boolean) =>
+      (await storage.devicesForHashSlice(H1, verified, "older", 300, 40)).map((d) => [
+        d.token.slice(0, 2),
+        d.verified,
+      ]);
+    expect(await slice(true)).toEqual([["01", true]]);
+    expect(await slice(false)).toEqual([
       ["03", false],
+      ["02", false],
     ]);
   });
 

@@ -93,7 +93,7 @@ describe("fan-out metrics", () => {
 
   it("records a fan-out whose storage threw as an error, even with no devices counted", async () => {
     const ctx = stubContext();
-    ctx.storage.devicesForHash = async () => {
+    ctx.storage.updatedAtRanges = async () => {
       throw new Error("D1_ERROR: daily limit");
     };
     await fanOut(ctx, HASH, POLL_ID);

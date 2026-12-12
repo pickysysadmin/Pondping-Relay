@@ -76,7 +76,8 @@ export const APNS_REQUESTS_PER_POLL = 50;
 
 /**
  * Devices pushed per poll request: verified ones (APNs has accepted a push to them)
- * first, then the most recently registered (#8). Each gets its first attempt; retries and
+ * first (#8), and within the group that overflows, a window that moves from poll to poll
+ * (#20, `devicesToPush` in src/core/poll.ts). Each gets its first attempt; retries and
  * re-signs share the APNS_REQUESTS_PER_POLL left over.
  */
 export const MAX_DEVICES_PER_POLL = 40;

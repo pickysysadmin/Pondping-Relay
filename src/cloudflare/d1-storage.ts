@@ -1,7 +1,14 @@
 // Storage on Cloudflare D1. The SQL is plain SQLite (json_each is in SQLite's built-in
 // JSON functions), so a self-hosted SQLite implementation can reuse it as is.
 
-import type { BudgetCount, Device, RegisteredDevice, Storage, TokenRow } from "../core/ports.ts";
+import type {
+  BudgetCount,
+  Device,
+  RegisteredDevice,
+  Storage,
+  TokenRow,
+  UpdatedAtRange,
+} from "../core/ports.ts";
 
 export class D1Storage implements Storage {
   constructor(private readonly db: D1Database) {}
@@ -58,19 +65,49 @@ export class D1Storage implements Storage {
     await statement.run();
   }
 
-  async devicesForHash(hash: string, limit: number): Promise<RegisteredDevice[]> {
-    // Verified first, so made-up tokens can't push real devices out of the cap (#8); then
-    // most recently registered, so if the cap still bites, stale devices are left out.
-    // `registrations_hash_rank` is in this order, so SQLite reads only the rows it returns
-    // rather than every row for the hash (#16).
+  async updatedAtRanges(
+    hash: string,
+  ): Promise<{ verified?: UpdatedAtRange; unverified?: UpdatedAtRange }> {
+    // One index entry from each end of each group's range in `registrations_hash_rank`,
+    // so at most 4 rows read, whatever the hash holds (#16, #20).
+    const end = (verified: 0 | 1, order: "ASC" | "DESC") =>
+      `(SELECT updated_at FROM registrations WHERE hash = ?1 AND verified = ${verified}
+        ORDER BY updated_at ${order} LIMIT 1)`;
+    const row = await this.db
+      .prepare(
+        `SELECT ${end(1, "ASC")} AS v_oldest, ${end(1, "DESC")} AS v_newest,
+                ${end(0, "ASC")} AS u_oldest, ${end(0, "DESC")} AS u_newest`,
+      )
+      .bind(hash)
+      .first<Record<"v_oldest" | "v_newest" | "u_oldest" | "u_newest", number | null>>();
+    const ranges: { verified?: UpdatedAtRange; unverified?: UpdatedAtRange } = {};
+    if (row?.v_oldest != null && row.v_newest != null) {
+      ranges.verified = { oldest: row.v_oldest, newest: row.v_newest };
+    }
+    if (row?.u_oldest != null && row.u_newest != null) {
+      ranges.unverified = { oldest: row.u_oldest, newest: row.u_newest };
+    }
+    return ranges;
+  }
+
+  async devicesForHashSlice(
+    hash: string,
+    verified: boolean,
+    side: "older" | "newer",
+    pivot: number,
+    limit: number,
+  ): Promise<RegisteredDevice[]> {
+    // A range of `registrations_hash_rank`, read from its newest end, so SQLite reads
+    // only the rows it returns (#16).
+    const bound = side === "older" ? "updated_at <= ?3" : "updated_at > ?3";
     const { results } = await this.db
       .prepare(
-        `SELECT token, platform, env, verified FROM registrations
-         WHERE hash = ?1 ORDER BY verified DESC, updated_at DESC LIMIT ?2`,
+        `SELECT token, platform, env FROM registrations
+         WHERE hash = ?1 AND verified = ?2 AND ${bound} ORDER BY updated_at DESC LIMIT ?4`,
       )
-      .bind(hash, limit)
-      .run<Device & { verified: number }>();
-    return results.map((r) => ({ ...r, verified: r.verified === 1 }));
+      .bind(hash, verified ? 1 : 0, pivot, limit)
+      .run<Device>();
+    return results.map((r) => ({ ...r, verified }));
   }
 
   async markVerified(device: Device): Promise<void> {

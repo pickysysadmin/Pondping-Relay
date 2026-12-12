@@ -84,10 +84,35 @@ export class MemoryStorage implements Storage {
     );
   }
 
-  async devicesForHash(hash: string, limit: number) {
+  async updatedAtRanges(hash: string) {
+    const range = (verified: boolean) => {
+      const times = this.rows
+        .filter((r) => r.hash === hash && r.verified === verified)
+        .map((r) => r.updated_at);
+      return times.length === 0
+        ? undefined
+        : { oldest: Math.min(...times), newest: Math.max(...times) };
+    };
+    const verified = range(true);
+    const unverified = range(false);
+    return { ...(verified && { verified }), ...(unverified && { unverified }) };
+  }
+
+  async devicesForHashSlice(
+    hash: string,
+    verified: boolean,
+    side: "older" | "newer",
+    pivot: number,
+    limit: number,
+  ) {
     return this.rows
-      .filter((r) => r.hash === hash)
-      .sort((a, b) => Number(b.verified) - Number(a.verified) || b.updated_at - a.updated_at)
+      .filter(
+        (r) =>
+          r.hash === hash &&
+          r.verified === verified &&
+          (side === "older" ? r.updated_at <= pivot : r.updated_at > pivot),
+      )
+      .sort((a, b) => b.updated_at - a.updated_at)
       .slice(0, limit)
       .map(({ token, platform, env, verified }) => ({ token, platform, env, verified }));
   }
@@ -147,6 +172,9 @@ export function stubContext(now = 1_800_000_000): RequestContext & {
     metrics: new StubMetrics(),
     apns: new StubApnsSender(),
     now: () => now,
+    // A capped poll's window starts at the newest row, as before #20. Tests of the
+    // rotation set their own.
+    random: () => 0,
     clientIp: "192.0.2.1",
     deferred,
     defer: (task) => void deferred.push(task),

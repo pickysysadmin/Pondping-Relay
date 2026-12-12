@@ -82,10 +82,8 @@ export async function fanOut(ctx: RelayContext, hash: string, pollId: string): P
   // that APNs hasn't judged, so they stay (#13).
   const readAt = ctx.now();
   try {
-    const found = await ctx.storage.devicesForHash(hash, MAX_DEVICES_PER_POLL + 1);
-    const devices = found.slice(0, MAX_DEVICES_PER_POLL);
+    const devices = await devicesToPush(ctx, hash, counts);
     counts.devices = devices.length;
-    counts.capped = found.length > MAX_DEVICES_PER_POLL;
 
     const apns = ctx.apns;
     if (devices.length > 0 && !apns) {
@@ -109,6 +107,59 @@ export async function fanOut(ctx: RelayContext, hash: string, pollId: string): P
     ctx.metrics.record({ kind: "fan-out", outcome: "pushed", counts: { ...counts } });
   }
   return counts;
+}
+
+/**
+ * The devices a poll pushes, at most MAX_DEVICES_PER_POLL, and sets `counts.capped`:
+ * verified ones first (#8), then unverified ones in the slots left. Within each group,
+ * the window moves from poll to poll (#20): newest first from a random pivot between the
+ * group's oldest and newest `updated_at`, wrapping round to the newest. So no fixed set of
+ * rows, made-up or real, takes every slot on every poll. The pivot is a time, not a row:
+ * a row's chance grows with the time between it and the rows registered after it, and
+ * nobody outside the relay can see those times. A group that fits is read whole, so where
+ * the pivot falls doesn't matter to it.
+ *
+ * Rows read: at most 4 for the ranges, MAX_DEVICES_PER_POLL + 1 for the devices (the
+ * extra one only to tell that the cap was reached), and one past the end of each slice
+ * that runs out before its limit: 49 in all (docs/decisions.md, #16 and #20).
+ */
+async function devicesToPush(
+  ctx: RelayContext,
+  hash: string,
+  counts: FanOutCounts,
+): Promise<RegisteredDevice[]> {
+  const ranges = await ctx.storage.updatedAtRanges(hash);
+  const random = ctx.random ?? cryptoRandom;
+  const devices: RegisteredDevice[] = [];
+  for (const verified of [true, false]) {
+    const range = verified ? ranges.verified : ranges.unverified;
+    if (!range) continue;
+    const room = MAX_DEVICES_PER_POLL - devices.length + 1; // one more than fits
+    if (room === 1) {
+      counts.capped = true;
+      break;
+    }
+    // random() = 0 puts the pivot at the newest row: the window before #20.
+    const pivot = range.newest - Math.floor(random() * (range.newest - range.oldest + 1));
+    const group = await ctx.storage.devicesForHashSlice(hash, verified, "older", pivot, room);
+    if (group.length < room) {
+      group.push(
+        ...(await ctx.storage.devicesForHashSlice(hash, verified, "newer", pivot, room - group.length)),
+      );
+    }
+    if (group.length === room) {
+      counts.capped = true;
+      devices.push(...group.slice(0, -1));
+      break;
+    }
+    devices.push(...group);
+  }
+  return devices;
+}
+
+/** A uniform number in [0, 1), from the web-standard CSPRNG. */
+function cryptoRandom(): number {
+  return crypto.getRandomValues(new Uint32Array(1))[0]! / 2 ** 32;
 }
 
 async function pushAll(

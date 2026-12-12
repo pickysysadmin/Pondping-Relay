@@ -11,6 +11,11 @@ export interface RelayContext {
   apns?: ApnsSender | undefined;
   /** Current time in Unix seconds. */
   now(): number;
+  /**
+   * A number in [0, 1) for the rotating window of a capped poll (#20). Tests set it;
+   * otherwise `crypto.getRandomValues` is used.
+   */
+  random?: (() => number) | undefined;
 }
 
 export interface RequestContext extends RelayContext {
