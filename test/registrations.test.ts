@@ -409,6 +409,24 @@ describe("D1Storage verified bit (#8)", () => {
     ]);
   });
 
+  it("keeps the bit through a PUT whose hash set shares no hash with the old one (#23)", async () => {
+    const storage = new D1Storage(env.DB);
+    await storage.replaceRegistrations(ios("01".repeat(32)), [H1, H2], 100);
+    await storage.markVerified(ios("01".repeat(32)));
+    await storage.replaceRegistrations(ios("01".repeat(32)), [H3], 500);
+
+    expect(await verifiedRows()).toEqual([["01", "production", "3", 1]]);
+  });
+
+  it("clears the bit when a PUT with a disjoint hash set changes the env (#23)", async () => {
+    const storage = new D1Storage(env.DB);
+    await storage.replaceRegistrations(ios("01".repeat(32)), [H1, H2], 100);
+    await storage.markVerified(ios("01".repeat(32)));
+    await storage.replaceRegistrations(ios("01".repeat(32), "sandbox"), [H3], 500);
+
+    expect(await verifiedRows()).toEqual([["01", "sandbox", "3", 0]]);
+  });
+
   it("removes every row when a verified token PUTs an empty set", async () => {
     const storage = new D1Storage(env.DB);
     await storage.replaceRegistrations(ios("01".repeat(32)), [H1], 100);

@@ -23,17 +23,15 @@ export class D1Storage implements Storage {
 
   async replaceRegistrations(device: Device, hashes: readonly string[], now: number): Promise<void> {
     const set = JSON.stringify(hashes);
-    const statements = [
-      this.db
-        .prepare("DELETE FROM registrations WHERE token = ?1 AND hash NOT IN (SELECT value FROM json_each(?2))")
-        .bind(device.token, set),
-    ];
+    const statements: D1PreparedStatement[] = [];
     if (hashes.length > 0) {
       // One statement for the whole set: a row per hash would hit D1's limit of 100 bound
       // parameters per statement long before the 200-hash cap. An upsert rather than
       // delete-and-insert, so the token's `verified` bit survives the PUT (#8): new rows
       // take it from the token's other rows, and a change of env clears it, because an
-      // APNs token is only valid in one environment.
+      // APNs token is only valid in one environment. The upsert runs before the DELETE, so
+      // the token's old rows are still there to read the bit from when the new set shares
+      // no hash with the old one (#23).
       statements.push(
         this.db
           .prepare(
@@ -51,6 +49,11 @@ export class D1Storage implements Storage {
           .bind(device.token, device.env, device.platform, now, set),
       );
     }
+    statements.push(
+      this.db
+        .prepare("DELETE FROM registrations WHERE token = ?1 AND hash NOT IN (SELECT value FROM json_each(?2))")
+        .bind(device.token, set),
+    );
     // A D1 batch runs as one transaction, so readers never see a half-replaced set.
     await this.db.batch(statements);
   }

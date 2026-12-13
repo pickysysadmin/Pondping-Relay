@@ -239,6 +239,12 @@ stores one new thing (CLAUDE.md, principle 1).
   from the token's other rows in the same env. A change of env clears it, because an APNs
   token is valid in one environment only. `markVerified` matches token and env for the
   same reason.
+  - **Fixed in #23 (2026-12-12): the upsert runs before the delete.** The batch first
+    ran the delete, so a `PUT` whose hash set shared no hash with the old one removed
+    every row before the upsert could read the bit, and the device went back to
+    unverified until its next successful push. With the upsert first, the old rows are
+    still there to inherit from. The delete then removes them in the same transaction.
+    A change of env still clears the bit.
 - **Marking is best effort.** If the `UPDATE` fails, the push still counts as sent and the
   next successful push tries again. Devices that are already verified skip the write, so
   a steady-state poll adds no D1 writes.
