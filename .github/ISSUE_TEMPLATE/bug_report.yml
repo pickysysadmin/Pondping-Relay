@@ -1,0 +1,51 @@
+name: Bug report
+description: Push delivery through Pondping Relay doesn't work the way it should.
+labels: ["bug"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Thanks for taking the time to report this. Please don't include your ntfy server
+        address, topic names, credentials or device tokens. For a security problem, don't
+        open an issue: follow [SECURITY.md](https://github.com/pickysysadmin/Pondping-Relay/blob/main/SECURITY.md).
+  - type: textarea
+    id: what-happened
+    attributes:
+      label: What happened?
+      description: What you did, what you expected, and what happened instead.
+    validations:
+      required: true
+  - type: textarea
+    id: steps
+    attributes:
+      label: Steps to reproduce
+      placeholder: |
+        1. Set upstream-base-url to …
+        2. Publish a message to …
+        3. See …
+  - type: dropdown
+    id: relay
+    attributes:
+      label: Which relay?
+      options:
+        - The hosted relay (pondping-relay.pickysysadmin.ca)
+        - My own deployment
+    validations:
+      required: true
+  - type: input
+    id: ntfy-version
+    attributes:
+      label: ntfy server version
+      placeholder: 2.15.0
+    validations:
+      required: true
+  - type: input
+    id: app-version
+    attributes:
+      label: Pondping version and build
+      description: Shown in the app's Settings, for example 1.0 (1).
+  - type: textarea
+    id: extra
+    attributes:
+      label: Anything else?
+      description: Relevant ntfy server log lines (with addresses and topics removed), timing, or anything else that helps.

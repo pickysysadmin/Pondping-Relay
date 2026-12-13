@@ -130,3 +130,15 @@ test/                Vitest tests, run in workerd
 docs/                API contract, privacy, decisions, runbook
 .forgejo/workflows/  CI (tests) and deploy
 ```
+
+## Contributing, security and license
+
+- Bug reports, ideas and pull requests are welcome. Please read
+  [CONTRIBUTING.md](CONTRIBUTING.md) first.
+- Report security problems privately, as described in [SECURITY.md](SECURITY.md).
+  [THREAT-MODEL.md](THREAT-MODEL.md) lists the risks already known and accepted.
+- Pondping Relay is free software, licensed under the GNU General Public License,
+  version 3 or (at your option) any later version. See [LICENSE](LICENSE). The license
+  doesn't cover the Pondping name or logo.
+
+If this relay was useful, you can [buy me a coffee](https://buymeacoffee.com/pickysysadmin).

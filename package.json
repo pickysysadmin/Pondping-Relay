@@ -3,7 +3,7 @@
   "version": "0.1.0",
   "private": true,
   "description": "Content-blind APNs push relay for Pondping, used as a self-hosted ntfy server's upstream-base-url.",
-  "license": "UNLICENSED",
+  "license": "GPL-3.0-or-later",
   "type": "module",
   "engines": {
     "node": ">=22"
