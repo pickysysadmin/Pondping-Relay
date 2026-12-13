@@ -10,7 +10,8 @@ Every push to `main` runs `.forgejo/workflows/deploy.yml` on the Forgejo runner:
 
 1. `npm ci --ignore-scripts`, `npm rebuild esbuild workerd`, `npm run typecheck` and
    `npm test`. A failure stops the run here.
-2. **Preview** (#17): `npm run db:migrate:preview`, `npm run deploy:preview`, then the
+2. **Preview** (#17): log the D1's pre-migration bookmark (#26, "Backup and restore"),
+   `npm run db:migrate:preview`, `npm run deploy:preview`, then the
    same health check as step 5 against `pondping-relay-preview.pickysysadmin.ca`.
 3. **APNs smoke test:** `POST /v1/test-push` on preview with a made-up 64-hex sandbox
    token. It passes only on `{"result":{"kind":"invalid-token",…}}`: APNs accepted the
@@ -25,7 +26,8 @@ Every push to `main` runs `.forgejo/workflows/deploy.yml` on the Forgejo runner:
 
    It checks preview's copy of `APNS_KEY`, not production's. Both should hold the same
    key (#14), but each is put separately.
-4. `npm run db:migrate`: applies new files in `migrations/` to the production D1.
+4. `npm run db:migrate`: logs the production D1's pre-migration bookmark (#26), then
+   applies new files in `migrations/` to it.
 5. `npm run deploy`: `wrangler deploy`, which also syncs the custom domain and cron.
 6. `GET /health` on the production hostname must answer `200` with `"status":"ok"`
    (it probes D1) and `"apns":"configured"` (the `APNS_KEY` secret is set).
@@ -33,7 +35,7 @@ Every push to `main` runs `.forgejo/workflows/deploy.yml` on the Forgejo runner:
 Deploys run one at a time, in push order (`concurrency: deploy-production`): a push made
 while a deploy runs waits for it rather than racing or cancelling it.
 
-Only the migrate and deploy steps get the Cloudflare secrets, and only the smoke test gets
+Only the bookmark, migrate and deploy steps get the Cloudflare secrets, and only the smoke test gets
 `TEST_PUSH_SECRET`; the install steps get neither. That alone doesn't protect the
 secrets: an install script could rewrite `node_modules/wrangler` for a later step to run
 with the token. So the install runs with `--ignore-scripts`, and only esbuild's and
@@ -180,7 +182,84 @@ npx wrangler rollback <version-id> # omit the ID to go back one version
 Then still revert on `main`, or the next push redeploys the bad code. A rollback only
 changes code and config: **D1 isn't rolled back**. A migration that went out stays
 applied, which is one more reason migrations must stay backward compatible. To undo
-one, write a new migration.
+one, write a new migration, or, if it damaged data, restore the database to its
+pre-migration bookmark (next section).
+
+## Backup and restore
+
+There's no backup outside D1, on purpose (docs/decisions.md, #26). D1's **Time Travel**
+is always on: it can restore the database to any minute of the last **7 days** on Free
+(30 on Paid). It's continuous, so there's no snapshot to take first. A **bookmark** names
+an exact point. Everything older than that window rebuilds itself from the apps (below).
+
+### Pre-migration bookmarks
+
+Every deploy logs each database's bookmark just before its `migrations apply`
+(`.forgejo/d1-bookmark.sh`). Find it in the run's log, under "Record the production D1's
+pre-migration bookmark" (or the preview one). The line after it is the ready-made restore
+command. If the log is gone, use the run's start time instead:
+`--timestamp=2026-12-13T21:59:00Z`.
+
+### Restoring
+
+A restore **overwrites the database in place**, and every write since the bookmark is
+lost: registrations, deletions and today's budget counts. The lost registrations come
+back at each app's next launch or background refresh.
+
+```sh
+# Where it is now, kept so the restore itself can be undone:
+npx wrangler d1 time-travel info pondping-relay
+# The point to go back to, by bookmark or by time:
+npx wrangler d1 time-travel restore pondping-relay --bookmark=<bookmark>
+npx wrangler d1 time-travel restore pondping-relay --timestamp=<RFC3339 or Unix time>
+```
+
+Add `--env preview` and use `pondping-relay-preview` for preview. Wrangler asks for
+confirmation, except with `--json`, which restores without asking. The output names a
+`previous_bookmark`: restoring to that undoes the restore.
+
+**Rolling back a migration this way also rolls back `d1_migrations`,** which lives in the
+same database. The next deploy would apply the migration again. So before restoring,
+revert the migration (and the code that needs it) on `main`, and roll the Worker back
+first (previous section), so the old code doesn't run against the new schema or the
+other way round. The order:
+
+1. `npx wrangler rollback` to the Worker version before the bad deploy.
+2. Restore D1 to the pre-migration bookmark from that deploy's log.
+3. `git revert` the bad commit and push. CI records a new bookmark, finds the
+   migration gone, and deploys the old code.
+
+Tested on preview on 2026-12-13 (#26): bookmark, insert a marker row, restore, and the
+row was gone, with `d1_migrations` intact and `/health` ok.
+
+### If the database is lost
+
+If the database is gone for good (the account, or a move off Cloudflare), create an
+empty one, apply the migrations and deploy. Nothing else is needed: each device
+re-registers at its app's next launch or background refresh. Until then it gets no
+pushes. A device whose app isn't opened stays silent until it is, and nothing can push
+it awake, because the relay no longer has its token. Two side effects:
+
+- **Every row is new,** so every re-registration writes all its rows rather than the
+  usual near-free refresh (#10). A large wave of them can use up the day's write budget,
+  and those apps get `503` and try again on a later launch. That's another reason to
+  prefer a Time Travel restore when the damage is less than 7 days old.
+- **Every device starts unverified** (#8) until its next accepted push, so the per-poll
+  ranking is weaker for a while.
+
+### Moving to SQLite
+
+`wrangler d1 export` writes plain SQL that loads into stock SQLite unchanged:
+
+```sh
+npx wrangler d1 export pondping-relay --remote --output relay.sql
+sqlite3 relay.db < relay.sql
+```
+
+Tested once on preview on 2026-12-13 (#26): every table, index and migration record
+came through, and `PRAGMA integrity_check` returned ok. The export holds every device
+token and topic hash, so it's for a move only. Load it and then delete the `.sql` file.
+Don't keep it as a backup (docs/PRIVACY.md).
 
 ## Rotating the APNs key
 

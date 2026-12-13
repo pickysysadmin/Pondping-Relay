@@ -92,7 +92,14 @@ jobs:
       - run: npm rebuild esbuild workerd
 
       # Preview first (#17). Any failure here stops the run before production is touched.
-      # Migrations first, so new code never runs against an old schema.
+      # Migrations first, so new code never runs against an old schema. Each database's
+      # Time Travel bookmark goes in the log first: the exact pre-migration point to
+      # restore to (docs/RUNBOOK.md, "Backup and restore", #26).
+      - name: Record the preview D1's pre-migration bookmark
+        run: bash .forgejo/d1-bookmark.sh pondping-relay-preview --env preview
+        env:
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
       - run: npm run db:migrate:preview
         env:
           CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
@@ -151,6 +158,11 @@ jobs:
 
       # Production. Migrations must stay backward compatible with the Worker version
       # still running.
+      - name: Record the production D1's pre-migration bookmark
+        run: bash .forgejo/d1-bookmark.sh pondping-relay
+        env:
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
       - run: npm run db:migrate
         env:
           # Repo Actions secrets. APNS_KEY is not here: it's a Worker secret in Cloudflare.

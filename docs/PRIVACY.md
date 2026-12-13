@@ -54,7 +54,13 @@ exists so that made-up tokens can't push real devices out of the per-poll cap (#
   is spent, that waits for the next push to the token or for the 60-day expiry (#10, #16).
   So does a `DeviceTokenNotForTopic` token in a poll where no push was accepted (#13).
 - D1 Time Travel keeps a point-in-time history of the database for 7 days on the free
-  plan (30 on paid), so deleted rows can be restored from it until then.
+  plan (30 on paid), so deleted rows can be restored from it until then. It's used only
+  to undo a bad migration or deploy, and a restore brings back only rows that existed at
+  the point restored to.
+- **No other copy is kept** (#26): no export, dump or backup of the database outside D1,
+  so nothing outlives the deletions above by more than that window. The deploy log
+  records a Time Travel bookmark before each migration, which is an opaque position in
+  that history, not data.
 
 ## Logging
 

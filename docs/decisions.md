@@ -903,3 +903,39 @@ a `PUT` that raced it, wider than #13 said (see there).
   rows survive, for a `PUT` that started in the poll's second and one a second earlier.
   Both cases fail on the old code. Budget tests that seeded rows in the poll's own
   second now seed them a second earlier.
+
+## #26 No backup outside D1; a bookmark before each migration (2026-12-13)
+
+Raised in the 2026-12-13 security audit (run 5): nothing covered backup or restore.
+
+- **Time Travel is the backup.** Cloudflare's docs (checked 2026-12-13) say it's always
+  on, costs nothing and restores to any minute of the last 7 days on Free (30 on Paid).
+  It's continuous, so no snapshot step is needed. It covers a bad migration, a bad
+  deploy or an accidental delete.
+- **Everything else rebuilds itself.** D1 holds registrations and daily budget counters.
+  The app re-registers on every launch and from background refresh (`keepFresh` in the
+  app's `BackgroundRefresh` closure), and budgets reset daily. Losing the database is an
+  outage, not lost user content. A push can't trigger the rebuild, because without the
+  row there's no push. So a device whose app isn't opened stays silent until it is.
+  After a total loss every device starts unverified (#8), and the re-registrations write
+  full rows and can use up the day's write budget (#10). Both fix themselves.
+- **Declined: a scheduled export.** It would cover only losing the Cloudflare account or
+  a move off it, and re-registration covers both. Against that, it would be a new copy
+  of every token and hash that outlives the deletions PRIVACY.md promises (principle 1),
+  and it would need a D1-reading Cloudflare token on a scheduled runner job (#18, #19,
+  #22).
+- **Added: a pre-migration bookmark.** The deploy job runs `.forgejo/d1-bookmark.sh`
+  before each `migrations apply`. It logs the bookmark and the restore command, so a
+  rollback goes to the exact pre-migration point rather than a guessed minute. It uses
+  the existing token (D1 Edit) and fails the deploy if there's no bookmark. It's
+  recorded on every deploy, not only when a migration is pending: it's cheap, and a bad
+  deploy can damage data too.
+- **Restoring rolls back `d1_migrations` too.** It's in the same database, so the
+  migration's commit must be reverted on `main` first, or the next deploy re-applies it.
+  The order is in docs/RUNBOOK.md, "Backup and restore".
+- **Portability: tested once, not scheduled.** `wrangler d1 export` of preview (one
+  made-up row) loaded into stock `sqlite3` with every table, index and migration record,
+  and `integrity_check` returned ok. The file was deleted afterwards.
+- **Restore tested on preview:** bookmark, insert a made-up row, restore by bookmark. The
+  row was gone, `d1_migrations` was intact and `/health` was ok. `restore --json` skips
+  Wrangler's confirmation and returns a `previous_bookmark` that undoes the restore.
