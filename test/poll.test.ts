@@ -517,25 +517,54 @@ describe("POST /<hash> rate limiting", () => {
     return response.status;
   }
 
+  // The local rate limiter counts in fixed windows aligned to the clock: Miniflare's
+  // RateLimiterObject keys each count by floor(Date.now() / 60 s), in a Durable Object whose
+  // clock a test can't fake. A loop that crosses a minute boundary sees its counts reset, so
+  // an expected 429 turns into a 200 (#21). So each attempt uses fresh keys (attempt n), and
+  // only an attempt that started and ended in the same minute decides the test. An attempt
+  // takes seconds, so the second one can't cross a boundary too.
+  async function inOneWindow(attempt: (n: number) => Promise<void>): Promise<void> {
+    const minute = () => Math.floor(Date.now() / 60_000);
+    for (let n = 0; ; n++) {
+      const start = minute();
+      let failure: unknown;
+      try {
+        await attempt(n);
+      } catch (error) {
+        failure = error;
+      }
+      if (minute() === start || n === 1) {
+        if (failure !== undefined) throw failure;
+        return;
+      }
+    }
+  }
+
   it("applies the per-(IP, hash) limit through the Worker, whether or not the hash is registered", async () => {
-    const hash = "c".repeat(64);
-    const statuses: number[] = [];
-    // One IP, well under its own 600 per minute, so only the hash limit (60) can trip.
-    for (let i = 0; i < 62; i++) statuses.push(await workerPoll(hash, "203.0.113.1"));
-    expect(statuses.slice(0, 60).every((s) => s === 200)).toBe(true);
-    expect(statuses.at(-1)).toBe(429);
-    // The same IP still has a budget for other hashes.
-    expect(await workerPoll("e".repeat(64), "203.0.113.1")).toBe(200);
+    await inOneWindow(async (n) => {
+      const hash = "c".repeat(64);
+      const ip = `203.0.113.${10 + n}`;
+      const statuses: number[] = [];
+      // One IP, well under its own 600 per minute, so only the hash limit (60) can trip.
+      for (let i = 0; i < 62; i++) statuses.push(await workerPoll(hash, ip));
+      expect(statuses.slice(0, 60).every((s) => s === 200)).toBe(true);
+      expect(statuses.at(-1)).toBe(429);
+      // The same IP still has a budget for other hashes.
+      expect(await workerPoll("e".repeat(64), ip)).toBe(200);
+    });
   }, WORKER_LOOP_TIMEOUT_MS);
 
   it("doesn't let one caller use up another caller's budget for a hash (#9)", async () => {
-    const hash = "d".repeat(64);
-    // The attacker sends invalid polls, then valid ones, until its own budget is gone.
-    for (let i = 0; i < 60; i++) expect(await workerPoll(hash, "203.0.113.9", "bad")).toBe(400);
-    for (let i = 0; i < 60; i++) expect(await workerPoll(hash, "203.0.113.9")).toBe(200);
-    expect(await workerPoll(hash, "203.0.113.9")).toBe(429);
-    // The real ntfy server, on another IP, is unaffected.
-    expect(await workerPoll(hash, "198.51.100.7")).toBe(200);
+    await inOneWindow(async (n) => {
+      const hash = "d".repeat(64);
+      const attacker = `203.0.113.${20 + n}`;
+      // The attacker sends invalid polls, then valid ones, until its own budget is gone.
+      for (let i = 0; i < 60; i++) expect(await workerPoll(hash, attacker, "bad")).toBe(400);
+      for (let i = 0; i < 60; i++) expect(await workerPoll(hash, attacker)).toBe(200);
+      expect(await workerPoll(hash, attacker)).toBe(429);
+      // The real ntfy server, on another IP, is unaffected.
+      expect(await workerPoll(hash, `198.51.100.${7 + n}`)).toBe(200);
+    });
   }, WORKER_LOOP_TIMEOUT_MS);
 
   it("still pushes for the real server while another caller is over the limit (#9)", async () => {
