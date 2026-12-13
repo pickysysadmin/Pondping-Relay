@@ -288,12 +288,12 @@ describe("a refused PUT on D1", () => {
 });
 
 describe("dead tokens on the poll path", () => {
-  /** `count` made-up tokens registered for H1 with `perToken` hashes each. */
+  /** `count` made-up tokens registered for H1 with `perToken` hashes each, a second before the poll. */
   function junk(ctx: ReturnType<typeof stubContext>, count: number, perToken: number) {
     for (let n = 0; n < count; n++) {
       for (let h = 0; h < perToken; h++) {
         const hash = h === 0 ? H1 : (n * 1000 + h).toString(16).padStart(64, "f");
-        ctx.storage.rows.push({ ...device(n), hash, updated_at: NOW, verified: false });
+        ctx.storage.rows.push({ ...device(n), hash, updated_at: NOW - 1, verified: false });
       }
     }
   }
@@ -334,11 +334,12 @@ describe("dead tokens on the poll path", () => {
     expect(ctx.storage.budget.get(TODAY)).toBe(3 * (4 * WRITE_COST.deletedRow + WRITE_COST.call));
   });
 
-  // #13: rows rewritten after the poll's read survive, and only the older ones are priced.
-  it("deletes and charges only the rows no newer than the poll's read", async () => {
+  // #13, #25: rows rewritten in or after the poll's second survive, and only the older
+  // ones are priced.
+  it("deletes and charges only the rows older than the poll's read", async () => {
     const ctx = stubContext();
     junk(ctx, 1, 4);
-    ctx.storage.rows[0]!.updated_at = NOW + 1; // one row re-registered mid-poll
+    ctx.storage.rows[0]!.updated_at = NOW; // one row re-registered in the poll's second
     ctx.apns.result = { kind: "invalid-token" };
     await fanOut(ctx, H1, "abcdefghijkl");
     expect(ctx.storage.rows).toHaveLength(1);

@@ -58,6 +58,7 @@ export async function putRegistrations(request: Request, ctx: RequestContext): P
   }
 
   const device: Device = { token, platform: platform as Platform, env: env as ApnsEnv };
+  // For isFresh only. The rows get a stamp taken after the D1 round trips below (#25).
   const now = ctx.now();
   // Check the read budget before reading the token's rows, so a refused PUT reads none of
   // them (#16). Then charge what was read, even for an unchanged PUT that writes nothing:
@@ -76,7 +77,11 @@ export async function putRegistrations(request: Request, ctx: RequestContext): P
     if (existing.length > 0) await chargeReads(ctx, reads);
     return overCapacity(ctx);
   }
-  await ctx.storage.replaceRegistrations(device, distinct, now);
+  // Stamped just before the write, not at the start: a poll whose lookup read the old
+  // rows took its `readAt` before then, and its dead-token delete spares rows stamped in
+  // or after that second (#13, #25). Stamping at the start would let three round trips
+  // pass between the stamp and the commit.
+  await ctx.storage.replaceRegistrations(device, distinct, ctx.now());
   return new Response(null, { status: 204 });
 }
 

@@ -77,10 +77,10 @@ export class MemoryStorage implements Storage {
     for (const r of this.rows) if (r.token === device.token && r.env === device.env) r.verified = true;
   }
 
-  async deleteToken(token: string, notAfter?: number) {
+  async deleteToken(token: string, before?: number) {
     this.writes++;
     this.rows = this.rows.filter(
-      (r) => r.token !== token || (notAfter !== undefined && r.updated_at > notAfter),
+      (r) => r.token !== token || (before !== undefined && r.updated_at >= before),
     );
   }
 

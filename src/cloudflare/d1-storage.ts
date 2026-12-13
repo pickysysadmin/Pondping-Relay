@@ -58,13 +58,13 @@ export class D1Storage implements Storage {
     await this.db.batch(statements);
   }
 
-  async deleteToken(token: string, notAfter?: number): Promise<void> {
+  async deleteToken(token: string, before?: number): Promise<void> {
     const statement =
-      notAfter === undefined
+      before === undefined
         ? this.db.prepare("DELETE FROM registrations WHERE token = ?1").bind(token)
         : this.db
-            .prepare("DELETE FROM registrations WHERE token = ?1 AND updated_at <= ?2")
-            .bind(token, notAfter);
+            .prepare("DELETE FROM registrations WHERE token = ?1 AND updated_at < ?2")
+            .bind(token, before);
     await statement.run();
   }
 

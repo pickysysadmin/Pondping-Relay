@@ -78,8 +78,8 @@ export async function fanOut(ctx: RelayContext, hash: string, pollId: string): P
     held: 0,
     refused: 0,
   };
-  // Before the lookup: a dead token's rows written after this are a re-registration
-  // that APNs hasn't judged, so they stay (#13).
+  // Before the lookup: a dead token's rows written in or after this second may be a
+  // re-registration that APNs hasn't judged, so they stay (#13, #25).
   const readAt = ctx.now();
   try {
     const devices = await devicesToPush(ctx, hash, counts);
@@ -203,7 +203,7 @@ async function pushAll(
     while (next < devices.length) {
       const { verified, ...device } = devices[next++]!;
       try {
-        const options = { mayRetry, verified, gate: deletes, notAfter: readAt };
+        const options = { mayRetry, verified, gate: deletes, before: readAt };
         tally(device.token, await pushToDevice({ ...ctx, apns }, device, payload, options));
       } catch {
         // Deleting a dead token failed, or the sender threw. Count it and carry on.

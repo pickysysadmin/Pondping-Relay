@@ -516,13 +516,16 @@ or annoy APNs.
   six senders that all get `403 ExpiredProviderToken` for the same token cause one new
   token, not six. Apple answers `TooManyProviderTokenUpdates` when a provider updates
   too often. This also covers the 50-minute refresh, which raced the same way.
-- **Compare-and-delete.** `Storage.deleteToken(token, notAfter?)` deletes only rows
-  with `updated_at <= notAfter`. The poll passes the time just before its
-  device lookup (`devicesForHash` then; since #20, `updatedAtRanges`), not the time of the APNs answer: the push used the env the read
-  returned, so a `PUT` after the read (say, a switch to `production`) hasn't been judged
-  by APNs. `<=` as the issue proposed: a `PUT` in the same second as the read can still
-  be lost, which the app's next launch repairs. `test-push` passes the time before its
-  send. The `DELETE` endpoint passes nothing and still deletes every row.
+- **Compare-and-delete.** `Storage.deleteToken(token, before?)` deletes only rows
+  with `updated_at < before` (`<=` until #25). The poll passes the time just before its
+  device lookup (`devicesForHash` then; since #20, `updatedAtRanges`), not the time of
+  the APNs answer: the push used the env the read returned, so a `PUT` after the read
+  (say, a switch to `production`) hasn't been judged by APNs. `test-push` passes the
+  time before its send. The `DELETE` endpoint passes nothing and still deletes every
+  row. This first said a `PUT` could be lost only "in the same second as the read". That
+  understated it: the `PUT` took its stamp before three D1 round trips, so one that
+  started in an earlier second and committed after the lookup was lost too. #25 moved
+  the stamp and made the compare strict; the window that's left is described there.
 - **An unchanged `PUT` isn't protected, and needn't be.** Within 7 days it writes
   nothing (#10), so its rows keep their old `updated_at`. But it's the same token in the
   same env that APNs just rejected, so deleting is still right.
@@ -869,3 +872,34 @@ production.
   `Post actions/checkout` after the tests.
 - **Don't add an action** to a job that runs `npm ci`, `npm test` or wrangler. RUNBOOK.md
   says the same.
+
+## #25 A registration PUT stamped after its D1 round trips (2026-12-13)
+
+From the 2026-12-12 security audit (run 4). A poll's dead-token delete (#13) could drop
+a `PUT` that raced it, wider than #13 said (see there).
+
+- **The rows' stamp is taken just before `replaceRegistrations`,** after `mayRead`,
+  `registrationsOf` and `reserveWrites`. `isFresh` (#10) still uses the time at the start
+  of the handler; the round trips' delay doesn't matter against 7 days.
+- **The compare is strict:** `deleteToken` deletes `updated_at < before`, and
+  `deleteTokenWithinBudget` charges only those rows. The two must match (`ports.ts`).
+  `notAfter` was renamed `before`, since it no longer means "at or before".
+- **What's left:** a `PUT`'s rows are still lost if their stamp falls in an earlier
+  second than the poll's `readAt` and they commit after the poll's lookup. That needs
+  the `PUT`'s one batch round trip to be in flight across the poll's `readAt` and its
+  whole lookup, with a second boundary between the stamp and `readAt`. The app's next
+  launch repairs it, as before.
+- **The cost of `<`:** a dead token whose rows were written in the same second as the
+  poll's read (or `test-push`'s send) survives that delete. The next push to it, or the
+  60-day expiry, removes it. The made-up tokens of #8 stay one poll longer at most.
+- **Declined: a version from SQL.** A per-token counter written by the upsert and
+  returned by the lookup, with the delete comparing against it, would close the window
+  entirely. It needs a migration, a lookup that returns the version and a changed
+  `Storage` port, for a low-severity race that repairs itself. A
+  SQL-side timestamp (`unixepoch()`) was declined too: it would compare the database's
+  clock with the Worker's.
+- **Test:** `test/poll.test.ts` holds a `PUT` at its first read, runs a poll that reads
+  the old row, lets the `PUT` commit before APNs rejects the old env, and checks the new
+  rows survive, for a `PUT` that started in the poll's second and one a second earlier.
+  Both cases fail on the old code. Budget tests that seeded rows in the poll's own
+  second now seed them a second earlier.

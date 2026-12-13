@@ -50,10 +50,11 @@ export interface Storage {
   replaceRegistrations(device: Device, hashes: readonly string[], now: number): Promise<void>;
   /**
    * Remove every registration for a token. Unknown tokens are not an error. With
-   * `notAfter` (Unix seconds), only rows whose `updated_at` is at or before it: a
-   * compare-and-delete, so a re-registration written after that time survives (#13).
+   * `before` (Unix seconds), only rows whose `updated_at` is earlier than it: a
+   * compare-and-delete, so a re-registration written in or after that second survives
+   * (#13, #25).
    */
-  deleteToken(token: string, notAfter?: number): Promise<void>;
+  deleteToken(token: string, before?: number): Promise<void>;
   /**
    * For each group of a hash's rows, verified and unverified, the oldest and newest
    * `updated_at` (Unix seconds); a group with no rows is absent. With

@@ -205,6 +205,59 @@ describe("POST /<hash> fan-out", () => {
     ]);
   });
 
+  // #25: the PUT starts (and once took its stamp) before the poll's read, the poll looks
+  // up the old row, and the PUT commits before APNs rejects the old env. Its rows must
+  // survive the delete, whether the PUT started in the poll's second or an earlier one.
+  it.each([
+    ["an earlier second", 1],
+    ["the same second", 0],
+  ])("keeps a PUT that started in %s and committed after the read", async (_name, gap) => {
+    const start = 1_800_000_000;
+    let now = start;
+    const ctx = { ...stubContext(), now: () => now };
+    const old: Device = { ...device(0), env: "sandbox" };
+    await ctx.storage.replaceRegistrations(old, [HASH], 1_000);
+
+    // Hold the PUT at its first D1 read of the token's rows, after its handler has begun.
+    let atRead!: () => void;
+    const reached = new Promise<void>((resolve) => (atRead = resolve));
+    let release!: () => void;
+    const released = new Promise<void>((resolve) => (release = resolve));
+    const registrationsOf = ctx.storage.registrationsOf.bind(ctx.storage);
+    let held = false;
+    ctx.storage.registrationsOf = async (token) => {
+      if (!held) {
+        held = true;
+        atRead();
+        await released;
+      }
+      return registrationsOf(token);
+    };
+    const body = { token: old.token, platform: "ios", env: "production", hashes: [HASH] };
+    const putDone = route(
+      new Request(`${BASE}/v1/registrations`, {
+        method: "PUT",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify(body),
+      }),
+      ctx,
+    );
+    await reached;
+
+    now = start + gap;
+    ctx.apns.send = async (d) => {
+      expect(d.env).toBe("sandbox"); // the poll read the old row
+      release();
+      expect((await putDone).status).toBe(204);
+      return { kind: "invalid-token", reason: "BadDeviceToken" };
+    };
+
+    expect(await fanOut(ctx, HASH, POLL_ID)).toMatchObject({ invalid: 1 });
+    expect(ctx.storage.rows).toEqual([
+      expect.objectContaining({ token: old.token, hash: HASH, env: "production" }),
+    ]);
+  });
+
   it("keeps going when one device's push throws", async () => {
     const ctx = stubContext();
     await register(ctx, 3);

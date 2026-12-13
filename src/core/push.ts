@@ -15,11 +15,11 @@ export interface PushOptions extends SendOptions {
    */
   gate?: DeleteGate;
   /**
-   * When `device` was read from storage (Unix seconds): a dead token's rows written
-   * after it are kept, because they are a re-registration APNs hasn't judged (#13).
-   * Defaults to the time just before the send.
+   * When `device` was read from storage (Unix seconds): a dead token's rows written in
+   * or after that second are kept, because they may be a re-registration APNs hasn't
+   * judged (#13, #25). Defaults to the time just before the send.
    */
-  notAfter?: number;
+  before?: number;
 }
 
 /**
@@ -44,11 +44,11 @@ export async function pushToDevice(
   payload: ApnsPayload,
   options: PushOptions = {},
 ): Promise<ApnsResult> {
-  const notAfter = options.notAfter ?? ctx.now();
+  const before = options.before ?? ctx.now();
   const result = await ctx.apns.send(device, payload, { mayRetry: options.mayRetry });
   if (result.kind === "invalid-token") {
     if (!isTopicMismatch(result)) {
-      await deleteTokenWithinBudget(ctx, device.token, options.gate, notAfter);
+      await deleteTokenWithinBudget(ctx, device.token, options.gate, before);
     }
   } else if (result.kind === "sent" && !options.verified) {
     try {

@@ -156,8 +156,10 @@ describe("the daily write budget", () => {
   });
 
   it("skips a dead token's delete past the cap, and charges it within", async () => {
-    const ctx = stubContext();
+    let now = NOW;
+    const ctx = { ...stubContext(), now: () => now };
     await route(put(), ctx);
+    now += 1; // the delete spares rows written in the second of the send (#25)
     ctx.apns.result = { kind: "invalid-token" };
     const device = { token: TOKEN, platform: "ios", env: "production" } as const;
 

@@ -94,14 +94,14 @@ export interface DeleteGate {
 /**
  * Deletes every registration for `token` if today's budget allows it. False if it
  * doesn't, and nothing was deleted. A token with no rows costs only the budget check.
- * With `notAfter`, only rows last written at or before it are deleted and charged
- * (`Storage.deleteToken`, #13).
+ * With `before`, only rows last written earlier than it are deleted and charged
+ * (`Storage.deleteToken`, #13, #25). The two comparisons must match.
  */
 export async function deleteTokenWithinBudget(
   ctx: RelayContext,
   token: string,
   gate: DeleteGate = { closed: false },
-  notAfter?: number,
+  before?: number,
 ): Promise<boolean> {
   if (gate.closed) return false;
   gate.check ??= mayRead(ctx);
@@ -111,7 +111,7 @@ export async function deleteTokenWithinBudget(
   }
   const found = await ctx.storage.registrationsOf(token);
   const rows =
-    notAfter === undefined ? found.length : found.filter((r) => r.updatedAt <= notAfter).length;
+    before === undefined ? found.length : found.filter((r) => r.updatedAt < before).length;
   // The read covered every row of the token, deleted or not.
   const reads = readsFor(found.length);
   if (rows === 0) {
@@ -123,6 +123,6 @@ export async function deleteTokenWithinBudget(
     gate.closed = true;
     return false;
   }
-  await ctx.storage.deleteToken(token, notAfter);
+  await ctx.storage.deleteToken(token, before);
   return true;
 }
