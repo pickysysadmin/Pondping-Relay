@@ -114,11 +114,6 @@ project. [THREAT-MODEL.md](THREAT-MODEL.md) lists them all, with the reasoning f
   pushes or new registrations until 00:00 UTC. Budgets keep registrations from starving
   push delivery, but a large enough flood can still take the relay down for the day.
 
-- **The preview relay's test-push endpoint has no rate limit:** it is protected by a
-  256-bit secret instead, and exists only on the preview deployment.
-
-- **`/health` says whether an APNs key is configured:** judged low-sensitivity.
-
 ---
 
 *This policy was last updated: 2026-12-13*
