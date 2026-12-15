@@ -1,0 +1,14 @@
+{
+  "name": "pondping-relay-deploy",
+  "private": true,
+  "description": "Wrangler only, for the deploy job's credentialed steps: no test-only package is installed where the Cloudflare token is (docs/decisions.md, #27). Keep the version equal to wrangler's in the root package-lock.json; CI checks it.",
+  "license": "GPL-3.0-or-later",
+  "dependencies": {
+    "wrangler": "4.169.0"
+  },
+  "allowScripts": {
+    "esbuild": true,
+    "workerd": true,
+    "fsevents": false
+  }
+}

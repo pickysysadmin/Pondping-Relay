@@ -8,11 +8,15 @@ why things are the way they are, `docs/decisions.md`.
 
 Every push to `main` runs `.forgejo/workflows/deploy.yml` on the Forgejo runner:
 
-1. `npm ci --ignore-scripts`, `npm rebuild esbuild workerd`, `npm run typecheck` and
-   `npm test`. A failure stops the run here.
-2. **Preview** (#17): log the D1's pre-migration bookmark (#26, "Backup and restore"),
-   `npm run db:migrate:preview`, `npm run deploy:preview`, then the
-   same health check as step 5 against `pondping-relay-preview.pickysysadmin.ca`.
+1. **Test job:** check that both installs pin the same wrangler (#27), then
+   `npm ci --ignore-scripts`, `npm rebuild ./node_modules/esbuild ./node_modules/workerd`,
+   `npm run typecheck` and `npm test`. A failure stops the run here.
+2. **Preview** (#17), in the deploy job, which installs only `.forgejo/deploy` (wrangler
+   alone, #27): log the D1's pre-migration bookmark (#26, "Backup and restore"), migrate
+   the preview D1, deploy preview, then the same health check as step 6 against
+   `pondping-relay-preview.pickysysadmin.ca`. The wrangler steps run through
+   `.forgejo/wrangler.sh`, the same commands as the `db:migrate:preview` and
+   `deploy:preview` scripts.
 3. **APNs smoke test:** `POST /v1/test-push` on preview with a made-up 64-hex sandbox
    token. It passes only on `{"result":{"kind":"invalid-token",…}}`: APNs accepted the
    provider JWT and rejected only the token. A failure in steps 2–3 stops the run before
@@ -26,9 +30,10 @@ Every push to `main` runs `.forgejo/workflows/deploy.yml` on the Forgejo runner:
 
    It checks preview's copy of `APNS_KEY`, not production's. Both should hold the same
    key (#14), but each is put separately.
-4. `npm run db:migrate`: logs the production D1's pre-migration bookmark (#26), then
-   applies new files in `migrations/` to it.
-5. `npm run deploy`: `wrangler deploy`, which also syncs the custom domain and cron.
+4. Migrate production (`db:migrate`): logs the production D1's pre-migration bookmark
+   (#26), then applies new files in `migrations/` to it.
+5. Deploy production (`deploy`): `wrangler deploy`, which also syncs the custom domain
+   and cron.
 6. `GET /health` on the production hostname must answer `200` with `"status":"ok"`
    (it probes D1) and `"apns":"configured"` (the `APNS_KEY` secret is set).
 
@@ -37,13 +42,24 @@ while a deploy runs waits for it rather than racing or cancelling it.
 
 Only the bookmark, migrate and deploy steps get the Cloudflare secrets, and only the smoke test gets
 `TEST_PUSH_SECRET`; the install steps get neither. That alone doesn't protect the
-secrets: an install script could rewrite `node_modules/wrangler` for a later step to run
-with the token. So the install runs with `--ignore-scripts`, and only esbuild's and
-workerd's install scripts run afterwards, through `npm rebuild esbuild workerd`.
-`allowScripts` in `package.json` names the same two for npm 12 and local installs. A new
-package's install script is skipped. If the package needs it, the tests or the deploy
-fail. Review the package, then add it to both the rebuild line (all three
-places in the two workflows) and `allowScripts` (#18).
+secrets: dependency code could rewrite `node_modules/wrangler`, or put a `node` or
+`wrangler` bin in `node_modules/.bin`, for a later step to run with the token. So the
+deploy job doesn't install the root tree: it installs `.forgejo/deploy`, wrangler and
+its dependencies only, and runs wrangler through `.forgejo/wrangler.sh` with the pinned
+Node by absolute path, never through `npm run` or `npx` (#27). Every install runs with
+`--ignore-scripts`, and only esbuild's and workerd's install scripts run afterwards,
+through `npm rebuild ./node_modules/esbuild ./node_modules/workerd` (by path, so a nested
+package of the same name doesn't match). `allowScripts` in both `package.json` files
+names the same two for npm 12 and local installs. A new package's install script is
+skipped. If the package needs it, the tests or the deploy fail. Review the package, then
+add it to the rebuild line (all three places in the two workflows) and to `allowScripts`
+(#18).
+
+**Updating wrangler is a two-place change** (#27). Update it in the root as usual, then
+set the same exact version in `.forgejo/deploy/package.json` and run
+`npm install --package-lock-only --ignore-scripts` in `.forgejo/deploy`. Commit both
+lockfiles together. CI's first step fails if the versions differ. Run `npm audit` in
+`.forgejo/deploy` too: its lockfile resolves wrangler's dependencies on its own.
 
 The workflows use no actions (`uses:`); checkout and Node setup are `run:` steps (#22).
 Don't add an action to a job that runs `npm ci`: its post step would run after the

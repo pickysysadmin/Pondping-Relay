@@ -44,8 +44,9 @@ jobs:
           test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
       - name: Set up Node
         run: bash .forgejo/setup-node.sh
-      # Same install as deploy.yml, though this job holds no secrets (#18).
+      - run: bash .forgejo/check-deploy-wrangler.sh
+      # Same install as deploy.yml's test job, though this job holds no secrets (#18, #27).
       - run: npm ci --ignore-scripts
-      - run: npm rebuild esbuild workerd
+      - run: npm rebuild ./node_modules/esbuild ./node_modules/workerd
       - run: npm run typecheck
       - run: npm test

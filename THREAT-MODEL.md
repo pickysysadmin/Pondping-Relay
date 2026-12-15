@@ -177,7 +177,7 @@ across every ntfy server and device that uses it, with no accounts. Workers Free
 - sinks: rate-limiter keys, console log lines, Analytics Engine data points.
 
 ### S5 Build and deploy pipeline
-- paths: `.forgejo/workflows/*.yml`, `package.json`, `package-lock.json`, `wrangler.jsonc`, `migrations/*.sql`
+- paths: `.forgejo/workflows/*.yml`, `.forgejo/*.sh`, `.forgejo/deploy/*`, `package.json`, `package-lock.json`, `wrangler.jsonc`, `migrations/*.sql`
 - reached by: P6, P7
 - input: commits to `main`, dependency and action code
 - invariants:
@@ -191,6 +191,11 @@ across every ntfy server and device that uses it, with no accounts. Workers Free
     cancelling. Enforced: `.forgejo/workflows/deploy.yml` (`needs: test`, `concurrency`).
   - I25 No workflow uses `pull_request_target`, and `ci.yml` references no secrets (only `github.token`, in the
     checkout step). Enforced: `.forgejo/workflows/ci.yml`.
+  - I26 No test-only package is installed in the deploy job, and the steps holding Cloudflare secrets run wrangler
+    with the pinned Node by absolute path, never through `npm run` or `npx`, so nothing in `node_modules/.bin`
+    can stand in for `node` or `wrangler`. Install scripts run only for esbuild and workerd, rebuilt by path
+    (decisions #18, #27). Enforced: `.forgejo/workflows/deploy.yml`, `.forgejo/deploy/`, `.forgejo/wrangler.sh`,
+    `.forgejo/check-deploy-wrangler.sh`.
 - sinks: `wrangler deploy`, `wrangler d1 migrations apply`.
 
 ## Global invariants

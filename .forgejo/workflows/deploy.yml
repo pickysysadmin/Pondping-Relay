@@ -55,9 +55,11 @@ jobs:
           test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
       - name: Set up Node
         run: bash .forgejo/setup-node.sh
-      # Same install as the deploy job and ci.yml, so the tests cover it (#18).
+      - run: bash .forgejo/check-deploy-wrangler.sh
+      # Same install as ci.yml. Install scripts are off except esbuild's and workerd's,
+      # rebuilt by path so a nested package of the same name doesn't match (#18, #27).
       - run: npm ci --ignore-scripts
-      - run: npm rebuild esbuild workerd
+      - run: npm rebuild ./node_modules/esbuild ./node_modules/workerd
       - run: npm run typecheck
       - run: npm test
 
@@ -84,12 +86,17 @@ jobs:
       - name: Set up Node
         run: bash .forgejo/setup-node.sh
       # No Cloudflare credentials in this step (#11). Only the wrangler steps below get
-      # them, and only the smoke test gets TEST_PUSH_SECRET. Those steps run code from
-      # node_modules, so no install script may run except the two allow-listed ones
-      # (esbuild, workerd: wrangler's own tree). Otherwise any package in the lockfile,
-      # even a test-only one, could rewrite wrangler before it gets the token (#18).
-      - run: npm ci --ignore-scripts
-      - run: npm rebuild esbuild workerd
+      # them, and only the smoke test gets TEST_PUSH_SECRET. Those steps run wrangler from
+      # .forgejo/deploy, a separate install of wrangler's tree alone: no test-only package
+      # is on disk in this job, so none can rewrite wrangler or shadow `node` or
+      # `wrangler` through node_modules/.bin (#27). Install scripts are off except
+      # esbuild's and workerd's, rebuilt by path (#18). The steps call wrangler through
+      # .forgejo/wrangler.sh, never `npm run` or `npx`.
+      - name: Install wrangler for the deploy steps
+        run: |
+          cd .forgejo/deploy
+          npm ci --ignore-scripts
+          npm rebuild ./node_modules/esbuild ./node_modules/workerd
 
       # Preview first (#17). Any failure here stops the run before production is touched.
       # Migrations first, so new code never runs against an old schema. Each database's
@@ -100,11 +107,13 @@ jobs:
         env:
           CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
           CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
-      - run: npm run db:migrate:preview
+      - name: Migrate the preview D1
+        run: bash .forgejo/wrangler.sh d1 migrations apply pondping-relay-preview --env preview --remote
         env:
           CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
           CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
-      - run: npm run deploy:preview
+      - name: Deploy preview
+        run: bash .forgejo/wrangler.sh deploy --env preview
         env:
           CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
           CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
@@ -163,12 +172,14 @@ jobs:
         env:
           CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
           CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
-      - run: npm run db:migrate
+      - name: Migrate the production D1
+        run: bash .forgejo/wrangler.sh d1 migrations apply pondping-relay --remote
         env:
           # Repo Actions secrets. APNS_KEY is not here: it's a Worker secret in Cloudflare.
           CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
           CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
-      - run: npm run deploy
+      - name: Deploy production
+        run: bash .forgejo/wrangler.sh deploy
         env:
           CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
           CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}

@@ -707,6 +707,8 @@ Any package in the lockfile, test-only ones included, could rewrite
 - **The alternative was rejected:** a separate install of only wrangler's tree for the
   credentialed steps. That means a second lockfile or an unlocked install. The
   allow-list gets the same effect for the deploy job with two lines.
+  **Superseded by #27:** bin links and the name match let test-only code run anyway, so
+  the deploy job now has that separate install and the rebuild goes by path.
 - **`allowScripts` in `package.json`** allows `esbuild` and `workerd` and denies
   `fsevents`. npm 12 (2026-07-08) blocks dependency install scripts unless that field
   allows them, and npm 11.21 warns about any it doesn't cover. The runner's npm comes
@@ -939,3 +941,44 @@ Raised in the 2026-12-13 security audit (run 5): nothing covered backup or resto
 - **Restore tested on preview:** bookmark, insert a made-up row, restore by bookmark. The
   row was gone, `d1_migrations` was intact and `/health` was ok. `restore --json` skips
   Wrangler's confirmation and returns a `previous_bookmark` that undoes the restore.
+
+## #27 A wrangler-only install for the deploy job (2026-12-15)
+
+From the 2026-12-15 security audit (run 6). #18 kept test-only install scripts from
+running in the deploy job, but the deploy job still installed the whole lockfile. Three
+paths let a test-only package, after a lock update, run code there anyway: a `node` bin
+in `node_modules/.bin`, which shadows the real Node for `npm run`, `npx` and every
+`#!/usr/bin/env node` script they start; a `wrangler` bin from another package; and
+`npm rebuild esbuild workerd`, which matches by folder name, so an aliased nested package
+called `esbuild` would match too. Checked in the code; whether npm 10 links a conflicting
+`wrangler` bin and matches an alias is npm behaviour this fix doesn't depend on (#28).
+
+- **The deploy job installs only `.forgejo/deploy`**: a `package.json` with wrangler as
+  its single dependency, and its own lockfile. It doesn't install the root tree at all.
+  That's 133 packages, all of them wrangler's tree, which #11 already trusts with the
+  token, and no vitest or vite. The only bins are esbuild's, semver's, workerd's and
+  wrangler's.
+- **The credentialed steps call `.forgejo/wrangler.sh`**, which runs
+  `"$CI_NODE" .forgejo/deploy/node_modules/wrangler/bin/wrangler.js`. `CI_NODE` is the
+  pinned Node's absolute path, which `setup-node.sh` writes to `GITHUB_ENV`. Nothing
+  goes through `npm run` or `npx`, so `node_modules/.bin` is never on PATH in a step
+  with the token. The `package.json` scripts stay for local use.
+- **All three installs rebuild by path**: `npm rebuild ./node_modules/esbuild
+  ./node_modules/workerd`. With no test-only package in the deploy install it matters
+  less there, but it closes the alias case in the test and CI jobs too.
+- **Two wrangler versions to keep equal.** `.forgejo/check-deploy-wrangler.sh` runs in
+  the test and CI jobs before `npm ci` and fails if the root lockfile's wrangler, the
+  deploy `package.json`'s exact pin and the deploy lockfile's differ, or if the deploy
+  manifest lists anything but wrangler. Updating wrangler is a two-place change
+  (docs/RUNBOOK.md).
+- **Why not one lockfile with `npm ci --omit=dev`** (wrangler moved to `dependencies`):
+  tried, and it doesn't work. `@cloudflare/workers-utils`, a wrangler dependency, has an
+  optional peer on vitest, so npm marks vitest and vite `devOptional`. `--omit=dev` still
+  installs them, and `--omit=optional` would also drop esbuild's and workerd's platform
+  binaries. That's why #18's rejected alternative, a second lockfile, is the fix now.
+- **Checked locally on 2026-12-15** (npm 10.9, as on the runner): a clean copy without
+  the root `node_modules` installs `.forgejo/deploy`, rebuilds by path (workerd's script
+  ran and swapped in its native binary), and passes `wrangler deploy --dry-run` for both
+  environments and `d1 migrations apply --local`. The bundled `index.js` is
+  byte-identical to the full install's. The Worker imports no npm package, so the
+  bundle doesn't need the root tree.

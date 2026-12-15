@@ -1,5 +1,6 @@
 #!/usr/bin/env bash
-# Installs the pinned Node for CI and puts it on PATH for the later steps. It replaces
+# Installs the pinned Node for CI and puts it on PATH for the later steps, and its absolute
+# path in CI_NODE for .forgejo/wrangler.sh (#27). It replaces
 # actions/setup-node, whose post step would run after `npm test` with the job token, from
 # files and a Node binary that test code could rewrite (docs/decisions.md, #22).
 #
@@ -23,4 +24,5 @@ rm "$archive"
 
 test "$("$base/$name/bin/node" --version)" = "$version"
 echo "$base/$name/bin" >> "$GITHUB_PATH"
+echo "CI_NODE=$base/$name/bin/node" >> "$GITHUB_ENV"
 echo "Node $version from $base/$name"

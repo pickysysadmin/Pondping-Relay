@@ -10,8 +10,8 @@ set -euo pipefail
 db=$1
 shift
 
-info=$(npx wrangler d1 time-travel info "$db" "$@" --json)
-bookmark=$(node -e '
+info=$(bash "$(dirname "$0")/wrangler.sh" d1 time-travel info "$db" "$@" --json)
+bookmark=$("$CI_NODE" -e '
   const b = JSON.parse(process.argv[1]).bookmark;
   if (typeof b !== "string" || !/^[0-9a-f-]+$/.test(b)) throw new Error("no bookmark in: " + process.argv[1]);
   console.log(b);
