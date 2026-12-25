@@ -26,8 +26,8 @@ message from the ntfy server themselves.
    - Self-hosted **workerd won't work**: it has the same APNs HTTP/2 problem as
      `wrangler dev` (workerd issue 4841). That's why the interfaces matter.
    - **The public hostname is part of the contract.** Every ntfy admin hard-codes it in
-     `upstream-base-url`, so the relay is served on a domain Eric controls (planned:
-     `pondping-relay.pickysysadmin.ca`) and never on `*.workers.dev`. A move off
+     `upstream-base-url`, so the relay is served on a domain Eric controls
+     (`pondping-relay.pickysysadmin.ca`) and never on `*.workers.dev`. A move off
      Cloudflare is then a DNS change.
    - If a change would tie the core to Cloudflare (for example Durable Objects, KV or
      Queues used outside an interface), stop and ask.
@@ -62,6 +62,23 @@ The overall plan lives in the **app repo**, but the relay's work lives **here**:
 - The app repo is checked out at `~/Documents/Gitrepos/Pondping`. Its `CLAUDE.md` and
   `docs/notes/` are useful background, but don't change it from a relay session except
   to tick #20 or to add a finding to a later app issue.
+
+## GitHub mirror
+
+https://github.com/pickysysadmin/Pondping-Relay is a public, read-only mirror (since
+2026-12-25). Forgejo is the main repository, and it's private.
+
+- **Every push to `main` is public right away.** Never put secrets, or details of a
+  security problem that isn't fixed and deployed yet, in a commit, its message or a doc.
+- Only `main` is mirrored (the push mirror's branch filter), so other branches stay
+  private. Keep the filter: SECURITY.md promises that fixes are worked on in private.
+- **Never merge or push on GitHub.** The mirror overwrites it. Public bug reports and pull
+  requests arrive there. Read an outside pull request before pushing it to Forgejo, since
+  CI then runs its code on the homelab runner. Merge it here.
+- Issue numbers in commits and docs (`#17`) mean Forgejo issues, not GitHub ones.
+- If GitHub falls behind, look at `last_error` in
+  `gt api repos/eric/Pondping-Relay/push_mirrors`. An expired GitHub token is the likely
+  cause.
 
 ## Issues and `gt`
 
