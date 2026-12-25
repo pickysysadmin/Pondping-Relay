@@ -1,6 +1,6 @@
 # Pondping Relay
 
-The push relay for [Pondping](https://git.pickysysadmin.ca/eric/Pondping), an ntfy client
+The push relay for [Pondping](https://pondping.pickysysadmin.ca/), an ntfy client
 for iPhone, iPad and Mac. A self-hosted ntfy server points its `upstream-base-url` here.
 For every message, ntfy sends the relay an empty request naming a topic hash, and the
 relay sends an APNs push to the devices registered for that hash. The app then fetches
@@ -10,7 +10,6 @@ the message from the ntfy server itself, so **the relay never sees message conte
 - [docs/PRIVACY.md](docs/PRIVACY.md): what's stored, for how long, and who can see what
 - [docs/decisions.md](docs/decisions.md): why things are the way they are
 - [docs/RUNBOOK.md](docs/RUNBOOK.md): deploys, rollback, secrets, APNs key rotation, logs, plan limits
-- Roadmap: [eric/Pondping#20](https://git.pickysysadmin.ca/eric/Pondping/issues/20)
 
 ## For ntfy server admins
 

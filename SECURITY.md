@@ -7,8 +7,8 @@ It is provided as-is under the GPL, without warranty. That said, I take security
 seriously and will do my best to address genuine vulnerabilities promptly.
 
 This policy covers Pondping Relay, the push relay for the Pondping ntfy client: this
-source code and the hosted relay at `pondping-relay.pickysysadmin.ca`. Problems in the
-Pondping app itself go to the app's own repository.
+source code and the hosted relay at `pondping-relay.pickysysadmin.ca`. For a security
+problem in the Pondping app itself, email me privately at the address below.
 
 ## Reporting a Vulnerability
 

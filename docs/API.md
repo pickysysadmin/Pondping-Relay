@@ -1,10 +1,9 @@
 # Pondping Relay API — v1
 
-Status: **draft for review** (eric/Pondping-Relay#1). Once agreed, the app's
-eric/Pondping#12 implements against it. A change after that must also be written into
-the affected app issue (#12 or #13).
+Status: **live**. The Pondping app and the hosted relay both implement this contract, so
+a change here must also be made in the app.
 
-Base URL: `https://pondping-relay.pickysysadmin.ca` (planned; see CLAUDE.md, "Portable").
+Base URL: `https://pondping-relay.pickysysadmin.ca` (see CLAUDE.md, "Portable").
 It's served only there, never on `*.workers.dev`, because ntfy admins hard-code it.
 
 There are three parties:

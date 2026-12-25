@@ -10,8 +10,8 @@ Open an issue at
 The bug report form asks for your ntfy server version and what you saw. If you'd rather
 not use GitHub, email `eric@pickysysadmin.ca` with the same details.
 
-Problems with the Pondping app itself, rather than with push delivery, belong in the
-app's repository.
+For problems with the Pondping app itself, rather than with push delivery, see the app's
+[support page](https://pondping.pickysysadmin.ca/support/).
 
 ## Pull requests
 
