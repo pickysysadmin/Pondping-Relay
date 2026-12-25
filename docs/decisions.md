@@ -174,6 +174,9 @@ the **Decisions** section of eric/Pondping#20. Anything here that departs from i
 
 ## Free plan through launch (2026-11-28)
 
+*The 750-download trigger was replaced on 2026-12-25: see "Free plan until real traffic
+outgrows it" at the end.*
+
 - **The relay stays on the Workers Free plan through the App Store launch**, and moves to
   Workers Paid once the app reaches 750 downloads (Eric's call, recorded in
   eric/Pondping#20, "Every message costs a request"). Until then, one runaway server can
@@ -982,3 +985,25 @@ called `esbuild` would match too. Checked in the code; whether npm 10 links a co
   environments and `d1 migrations apply --local`. The bundled `index.js` is
   byte-identical to the full install's. The Worker imports no npm package, so the
   bundle doesn't need the root tree.
+
+## Free plan until real traffic outgrows it (2026-12-25)
+
+- **The 750-download trigger for Workers Paid is gone** (Eric's call). The app makes no
+  money, so the relay stays free for as long as it can. Downloads were also the wrong
+  measure: load comes from every message on every connected ntfy server, not from app
+  installs.
+- **The new trigger is usage:** real traffic regularly setting off the 70,000-requests
+  alert (#15). At 100 messages a day per server, 100,000 requests covers about 1,000
+  servers.
+- **Paying isn't the first step then.** The order is: block a single misbehaving server,
+  ask for sponsorship, then either Workers Paid if tips cover it or self-hosting. Steps
+  are in docs/RUNBOOK.md, "When traffic outgrows Free".
+- **The flood risk stays accepted** (THREAT-MODEL.md, N5). 100,000 requests is about 1.2
+  a second, so one machine can use up the day. The worst case is no instant pushes until
+  00:00 UTC; messages stay on the ntfy server and the app can still fetch them. README.md
+  now says the hosted relay is best effort.
+- **No WAF rate limiting rule by default.** It could stop a single-source flood before it
+  reaches the Worker, but its security events can show IP addresses and paths (topic
+  hashes) for up to 31 days, which conflicts with docs/PRIVACY.md.
+- Mentions of "the 750-download move" in #10 and #16 above predate this. Their capacity
+  figures still hold; #7 raises the budgets if the relay ever moves to Paid.

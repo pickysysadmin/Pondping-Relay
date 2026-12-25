@@ -13,6 +13,10 @@ the message from the ntfy server itself, so **the relay never sees message conte
 
 ## For ntfy server admins
 
+The hosted relay is free and run by one person in their spare time, on a best-effort
+basis: there's no uptime guarantee. If it's down, instant pushes stop, but your messages
+stay on your ntfy server and the app can still fetch them.
+
 In `server.yml`:
 
 ```yaml

@@ -11,7 +11,7 @@ request per message for a topic hash, and the relay sends a placeholder APNs ale
 registered for it. It is content-blind (docs/PRIVACY.md). One operator (Eric) runs a production and a preview
 Worker; deploys go through Forgejo Actions on push to `main`. Internet-facing on its own custom domain only
 (`workers_dev` and `preview_urls` off), behind Cloudflare, which always sets `CF-Connecting-IP`. Multi-tenant
-across every ntfy server and device that uses it, with no accounts. Workers Free plan through launch.
+across every ntfy server and device that uses it, with no accounts. Workers Free plan.
 `test/` does not ship; `src/core/` is host-neutral, `src/cloudflare/` and `src/index.ts` adapt it to Workers.
 
 ## Principals
@@ -70,7 +70,7 @@ across every ntfy server and device that uses it, with no accounts. Workers Free
 - N4 Brute-forcing the hash of a guessable topic URL, and Cloudflare or Apple learning hashes and timing.
   Reason: inherent, mitigated by random topic names. Source: docs/PRIVACY.md "Limits of the protection".
 - N5 Flooding that spends the Workers Free plan's daily request budget and takes the relay down until 00:00 UTC.
-  Reason: accepted until the move to Workers Paid. Source: decisions "Free plan through launch".
+  Reason: accepted while on the Free plan. Source: decisions "Free plan until real traffic outgrows it".
 - N6 Spending the daily registration write or read budget, which refuses new registrations and changes (503
   `over_capacity`) until 00:00 UTC while existing pushes continue. Reason: accepted; device attestation rejected.
   Source: decisions #10, #16.

@@ -426,8 +426,8 @@ attention" fires, run the breakdown query above (`GROUP BY blob1, blob2`, plus
 
 ### What an alert means, and what to do first
 
-- **Worker requests near the limit:** a steady climb means real growth; time for
-  Workers Paid ("Upgrading to Workers Paid" below, #7). A sudden jump is usually one
+- **Worker requests near the limit:** a steady climb means real growth; see "When
+  traffic outgrows Free" below. A sudden jump is usually one
   ntfy server misbehaving: check Metrics for when it started.
 - **Worker invocations failing:** a bug or a platform limit. Reproduce with
   `npx wrangler tail --format pretty --status error` (see "Viewing logs").
@@ -453,8 +453,9 @@ attention" fires, run the breakdown query above (`GROUP BY blob1, blob2`, plus
 
 ## Free-plan limits
 
-The relay is on the **Workers Free** plan through the App Store launch and moves to
-Workers Paid at 750 downloads (eric/Pondping#20, "Every message costs a request").
+The relay stays on the **Workers Free** plan until real traffic regularly sets off the
+70,000-requests alert, and a paid plan is not the first answer even then
+(docs/decisions.md, "Free plan until real traffic outgrows it").
 
 | Limit (Free) | Value | What happens |
 |---|---|---|
@@ -478,8 +479,21 @@ and `REGISTRATION_READ_BUDGET_PER_DAY` in `src/core/limits.ts`.
 
 ntfy sends one request per message on every topic of every server pointed at the relay,
 whether or not a Pondping device subscribes, and rejected requests (429) still count.
-So one busy or runaway server can use up the day for everyone. Watch Metrics; a steady
-climb toward 100k a day means it's time to upgrade.
+So one busy or runaway server can use up the day for everyone. Watch Metrics for a
+steady climb toward 100k a day.
+
+### When traffic outgrows Free
+
+One alert is not a reason to act; the alert firing regularly on real traffic is. In order:
+
+1. **One server is the cause:** block its IP in Cloudflare. Cloudflare's security events
+   can then show IP addresses and request paths, which contain topic hashes, so update
+   `docs/PRIVACY.md` first.
+2. **Growth is the cause:** apply for sponsorship with the usage numbers (Cloudflare's
+   [Project Alexandria](https://www.cloudflare.com/lp/project-alexandria) is for open
+   source projects). Whether it covers Workers Paid is unconfirmed.
+3. **No sponsorship:** pay for Workers Paid if tips cover it, or move to a self-hosted
+   runtime, which still has to be built (CLAUDE.md, "Portable").
 
 ### Upgrading to Workers Paid ($5/month)
 
